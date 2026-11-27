@@ -370,3 +370,4 @@ tests/util.test.ts            Unit tests (node --test)
 ## License
 
 [MIT](LICENSE): free to use, modify and self-host.
+
