@@ -1,11 +1,11 @@
 import Link from "next/link";
-import { loadDashboard } from "../../data";
+import { loadAutomations } from "../../data";
 import { DeleteButton, PauseButton } from "../../Forms";
 import { Icon } from "../../icons";
 import { Thumb, fmtDate, reelTitle } from "../../ui";
 
 export default async function AutomationsPage() {
-  const { automations } = await loadDashboard();
+  const { automations } = await loadAutomations();
   const active = automations.filter((a) => a.rule.enabled).length;
 
   return (

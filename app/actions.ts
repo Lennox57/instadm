@@ -3,9 +3,9 @@
 import { timingSafeEqual, createHash } from "node:crypto";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { getInstagramAccount, subscribeWebhooks } from "@/lib/ig";
+import { getInstagramAccount, resetPageToken, subscribeWebhooks } from "@/lib/ig";
 import { clearSession, isLoggedIn, setSession } from "@/lib/session";
-import { deleteRule, getRule, setAccount, setRule } from "@/lib/store";
+import { clearVideoCache, deleteRule, getRule, setAccount, setRule } from "@/lib/store";
 
 // Instagram rejects DM text over 1000 characters.
 const text = (f: FormData, key: string, max = 1000) => String(f.get(key) ?? "").trim().slice(0, max);
@@ -26,8 +26,9 @@ export async function login(_prev: FormState, f: FormData): Promise<FormState> {
 export async function connect(): Promise<FormState> {
   if (!(await isLoggedIn())) return { error: "Session expirée, reconnecte-toi" };
   try {
-    const account = await getInstagramAccount();
-    await subscribeWebhooks();
+    // Reconnect starts from scratch: re-resolve the Page token and reload the reel list on next view.
+    await Promise.all([resetPageToken(), clearVideoCache()]);
+    const [account] = await Promise.all([getInstagramAccount(), subscribeWebhooks()]);
     await setAccount(account);
   } catch (e) {
     console.error("Connect failed:", e);
@@ -59,6 +60,13 @@ export async function saveRule(_prev: FormState, f: FormData): Promise<FormState
   // React resets <form action> fields after submit; re-rendering with the saved rule makes the reset show the new values.
   revalidatePath("/", "layout");
   return { ok: true, at: Date.now() };
+}
+
+/** "Actualiser" on the reel picker: drop the cached list so the page refetches it from Instagram. */
+export async function refreshVideoList() {
+  if (!(await isLoggedIn())) return;
+  await clearVideoCache();
+  revalidatePath("/automations/new");
 }
 
 export async function toggleAutomation(mediaId: string) {

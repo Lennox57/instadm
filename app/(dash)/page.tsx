@@ -1,11 +1,11 @@
 import Link from "next/link";
-import { loadDashboard } from "../data";
+import { loadAutomations } from "../data";
 import { Icon } from "../icons";
 import { AreaChart, Avatar, Stat, StatusBadge, Thumb, ago, fmtDate, reelTitle } from "../ui";
 import { change, daily } from "@/lib/util";
 
 export default async function Home() {
-  const { account, automations } = await loadDashboard();
+  const { account, automations } = await loadAutomations();
 
   const events = automations.flatMap((a) => a.events);
   const twoWeeks = daily(events, 14);

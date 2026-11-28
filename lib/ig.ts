@@ -2,11 +2,17 @@
 // With a Page token, /me is the Page; DMs and webhook subscriptions go through it.
 // IG_ACCESS_TOKEN may be either that Page token or a user token (Facebook Login for Business). For a user token
 // we look up /me/accounts and swap in the token of the first Page that has a linked Instagram account.
+import { createHash } from "node:crypto";
+import { clearCachedPageToken, getCachedPageToken, setCachedPageToken } from "./store";
+
 const GRAPH = "https://graph.facebook.com/v27.0";
+const timing = !!process.env.DEBUG_TIMING;
 
 async function rawCall<T>(path: string, token: string, init?: RequestInit): Promise<T> {
   const sep = path.includes("?") ? "&" : "?";
+  const t = performance.now();
   const res = await fetch(`${GRAPH}${path}${sep}access_token=${encodeURIComponent(token)}`, init);
+  if (timing) console.log(`[meta] ${init?.method ?? "GET"} ${path.split("?")[0]} ${res.status} ${Math.round(performance.now() - t)}ms`);
   const body = await res.json().catch(() => ({}));
   if (!res.ok || body.error) throw new Error(`Instagram API ${res.status}: ${JSON.stringify(body.error ?? body)}`);
   return body as T;
@@ -28,16 +34,31 @@ async function resolvePageToken(envToken: string): Promise<string> {
   return envToken;
 }
 
-// Cached per server instance; reset on failure so a fixed token is picked up on the next call.
+// Resolving the Page token costs a Meta call, so it is kept in memory and in Redis (shared by every serverless
+// instance, so cold starts skip it too). Tied to a hash of IG_ACCESS_TOKEN: changing the env var re-resolves.
+const PAGE_TOKEN_TTL = 30 * 24 * 60 * 60;
 let cached: { env: string; page: Promise<string> } | undefined;
 function token(): Promise<string> {
   const env = process.env.IG_ACCESS_TOKEN!;
   if (!cached || cached.env !== env) {
-    const page = resolvePageToken(env);
+    const page = (async () => {
+      const envHash = createHash("sha256").update(env).digest("hex");
+      const stored = await getCachedPageToken().catch(() => null);
+      if (stored?.envHash === envHash) return stored.token;
+      const resolved = await resolvePageToken(env);
+      await setCachedPageToken({ envHash, token: resolved }, PAGE_TOKEN_TTL).catch((e) => console.warn("Page token cache write failed:", e));
+      return resolved;
+    })();
     cached = { env, page };
     page.catch(() => (cached = undefined));
   }
   return cached.page;
+}
+
+/** Forget the cached Page token (Reconnect), e.g. after the Page token was revoked. */
+export async function resetPageToken() {
+  cached = undefined;
+  await clearCachedPageToken();
 }
 
 const call = async <T>(path: string, init?: RequestInit): Promise<T> => rawCall<T>(path, await token(), init);
@@ -68,14 +89,19 @@ export type Media = {
   caption?: string;
 };
 
-/** All videos/reels, newest first. */
+const MEDIA_FIELDS = "id,media_type,thumbnail_url,media_url,permalink,timestamp,comments_count,caption";
+
+/** One post by id, or undefined if it was deleted. */
+export const getMedia = (id: string) => call<Media>(`/${id}?fields=${MEDIA_FIELDS}`).catch(() => undefined);
+
+/** All videos/reels, newest first. Slow (one sequential call per 50 posts): go through lib/media.ts, which caches it. */
 export async function listVideos(igId: string) {
   const out: Media[] = [];
   let after = "";
   // shortcut: stops at 500 posts; add a "load more" if the account grows past that.
   for (let page = 0; page < 10; page++) {
     const r = await call<{ data: Media[]; paging?: { cursors?: { after?: string }; next?: string } }>(
-      `/${igId}/media?fields=id,media_type,thumbnail_url,media_url,permalink,timestamp,comments_count,caption&limit=50${
+      `/${igId}/media?fields=${MEDIA_FIELDS}&limit=50${
         after ? `&after=${after}` : ""
       }`,
     );

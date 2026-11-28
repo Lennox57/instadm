@@ -1,10 +1,10 @@
 import Link from "next/link";
-import { loadDashboard } from "../../../data";
+import { loadVideos } from "../../../data";
+import { RefreshVideosButton } from "../../../Forms";
 import { Thumb, fmtDate } from "../../../ui";
 
 export default async function NewAutomationPage() {
-  const { videos, videosError, automations } = await loadDashboard();
-  const automated = new Set(automations.map((a) => a.mediaId));
+  const { videos, videosError, automated } = await loadVideos();
 
   return (
     <>
@@ -16,6 +16,7 @@ export default async function NewAutomationPage() {
           <h1>Choisis un reel</h1>
           <p className="muted">Étape 1 sur 2 : choisis le reel dont les commentateurs recevront ton lien.</p>
         </div>
+        <RefreshVideosButton />
       </header>
 
       {videosError && <p className="err">Impossible de charger tes vidéos. Vérifie IG_ACCESS_TOKEN, puis clique sur Reconnecter.</p>}

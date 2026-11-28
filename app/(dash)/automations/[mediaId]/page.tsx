@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { loadDashboard } from "../../../data";
+import { loadAutomation } from "../../../data";
 import { DeleteButton, PauseButton } from "../../../Forms";
 import { Icon } from "../../../icons";
 import { RuleForm } from "../../../RuleForm";
@@ -11,10 +11,8 @@ export default async function AutomationPage({ params }: PageProps<"/automations
   const { mediaId } = await params;
   if (!/^\d+$/.test(mediaId)) notFound();
 
-  const { account, videos, automations } = await loadDashboard();
-  const existing = automations.find((a) => a.mediaId === mediaId);
-  const media = existing?.media ?? videos.find((v) => v.id === mediaId);
-  const stats = existing?.stats;
+  const { account, rule, stats, media } = await loadAutomation(mediaId);
+  const existing = rule ? { rule } : undefined;
   const people = stats?.rows.length ?? 0;
 
   return (

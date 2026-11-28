@@ -2,7 +2,7 @@
 
 import { useActionState } from "react";
 import { useFormStatus } from "react-dom";
-import { connect, login, removeAutomation, toggleAutomation, type FormState } from "./actions";
+import { connect, login, refreshVideoList, removeAutomation, toggleAutomation, type FormState } from "./actions";
 import { Icon, type IconName } from "./icons";
 
 export const Spinner = () => <span className="spinner" aria-hidden="true" />;
@@ -60,6 +60,14 @@ export function ConnectButton({ label, subtle }: { label: string; subtle?: boole
       <SubmitButton label={label} busy="Connexion…" className={subtle ? "button ghost small" : undefined} pending={pending} />
       {state.error && <span role="alert" className="err">{state.error}</span>}
       <Toast state={state} message="Instagram connecté" />
+    </form>
+  );
+}
+
+export function RefreshVideosButton() {
+  return (
+    <form action={refreshVideoList}>
+      <SubmitButton label="Actualiser" busy="Actualisation…" icon="refresh" className="button ghost small" />
     </form>
   );
 }

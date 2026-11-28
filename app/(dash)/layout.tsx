@@ -4,13 +4,13 @@ import { logout } from "../actions";
 import { ConnectButton } from "../Forms";
 import { Icon } from "../icons";
 import { Nav } from "../Nav";
+import { currentAccount } from "../data";
 import { isLoggedIn } from "@/lib/session";
-import { getAccount } from "@/lib/store";
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   if (!(await isLoggedIn())) redirect("/login");
 
-  const account = await getAccount();
+  const account = await currentAccount();
   if (!account) {
     return (
       <main className="center">

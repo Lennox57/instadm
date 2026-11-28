@@ -1,10 +1,12 @@
 import { Redis } from "@upstash/redis";
+import type { Media } from "./ig";
 import type { DmEvent } from "./util";
 
 // Vercel's Upstash integration sets KV_REST_API_*; a direct Upstash setup uses UPSTASH_REDIS_REST_*.
 const redis = new Redis({
   url: process.env.KV_REST_API_URL ?? process.env.UPSTASH_REDIS_REST_URL!,
   token: process.env.KV_REST_API_TOKEN ?? process.env.UPSTASH_REDIS_REST_TOKEN!,
+  latencyLogging: !!process.env.DEBUG_TIMING, // logs every Redis round trip; set DEBUG_TIMING=1 to profile
 });
 
 const WEEK = 7 * 24 * 60 * 60;
@@ -40,11 +42,28 @@ export const setRule = (mediaId: string, rule: Rule) => redis.hset("rules", { [m
 export const deleteRule = (mediaId: string) => Promise.all([redis.hdel("rules", mediaId), redis.del(`events:${mediaId}`)]);
 
 // shortcut: keeps the latest 1000 events per video; move to a real database if videos get more comments than that.
-export async function logEvent(mediaId: string, e: DmEvent) {
-  await redis.lpush(`events:${mediaId}`, e);
-  await redis.ltrim(`events:${mediaId}`, 0, 999);
-}
+export const logEvent = (mediaId: string, e: DmEvent) =>
+  redis.pipeline().lpush(`events:${mediaId}`, e).ltrim(`events:${mediaId}`, 0, 999).exec();
 export const getEvents = async (mediaId: string) => (await redis.lrange<DmEvent>(`events:${mediaId}`, 0, 999)) ?? [];
+
+/** Events for several videos in one Redis round trip. */
+export async function getEventsMany(mediaIds: string[]): Promise<DmEvent[][]> {
+  if (!mediaIds.length) return [];
+  const p = redis.pipeline();
+  for (const id of mediaIds) p.lrange(`events:${id}`, 0, 999);
+  return ((await p.exec()) as (DmEvent[] | null)[]).map((e) => e ?? []);
+}
+
+// Caches for slow Meta lookups (see lib/media.ts and lib/ig.ts).
+export type VideoCache = { at: number; videos: Media[] };
+export const getVideoCache = () => redis.get<VideoCache>("videos_cache");
+export const setVideoCache = (videos: Media[], ttl: number) => redis.set("videos_cache", { at: Date.now(), videos }, { ex: ttl });
+export const clearVideoCache = () => redis.del("videos_cache");
+
+type PageTokenCache = { envHash: string; token: string };
+export const getCachedPageToken = () => redis.get<PageTokenCache>("page_token_cache");
+export const setCachedPageToken = (v: PageTokenCache, ttl: number) => redis.set("page_token_cache", v, { ex: ttl });
+export const clearCachedPageToken = () => redis.del("page_token_cache");
 
 // shortcut: one pending video per commenter (latest comment wins); store a list if people often comment on several videos at once.
 export const setPending = (igsid: string, mediaId: string) => redis.set(`pending:${igsid}`, mediaId, { ex: WEEK });
