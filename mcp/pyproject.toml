@@ -1,0 +1,26 @@
+[project]
+name = "sc-docs-mcp"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "mcp[cli]>=1.0,<2", # le code utilise FastMCP (renommé MCPServer en 2.x)
+    "pydantic>=2",
+    "python-frontmatter", # lit le bloc de métadonnées YAML des README
+]
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+]
+
+[project.scripts]
+sc-docs-indexer = "sc_docs_mcp.indexer:build"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sc_docs_mcp"]

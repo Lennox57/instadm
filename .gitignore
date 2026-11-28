@@ -40,3 +40,12 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 !.env.example
+
+# Serveur MCP sc-docs (index local généré, jamais versionné)
+mcp/.venv/
+mcp/index.db
+mcp/index.db-*
+mcp/stats.db
+mcp/stats.db-*
+mcp/*.egg-info/
+mcp/**/__pycache__/

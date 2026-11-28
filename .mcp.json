@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "sc-docs": {
+      "command": ".venv/bin/python",
+      "args": ["-m", "sc_docs_mcp"],
+      "cwd": "mcp"
+    }
+  }
+}
