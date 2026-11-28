@@ -15,12 +15,25 @@ export function verifySignature(rawBody: string, header: string | null, secrets:
   );
 }
 
-/** Empty keyword list = every comment matches. Otherwise any comma-separated keyword as a whole word, case-insensitive. */
+/** Lowercase words without accents: "TEST-LCL Été !" -> ["test", "lcl", "ete"]. */
+const words = (s: string) =>
+  s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().split(/[^\p{L}\p{N}_]+/u).filter(Boolean);
+
+/**
+ * Empty keyword list = every comment matches. Otherwise any comma-separated keyword, as whole words in order,
+ * ignoring case, accents and punctuation: "TEST-LCL" matches "test-lcl", "Test LCL !" and "super TEST-LCL 🙏", but "link" does not match "linkedin".
+ */
 export function matchesKeyword(text: string, keywords: string) {
-  const list = keywords.split(",").map((k) => k.trim().toLowerCase()).filter(Boolean);
+  const list = keywords.split(",").map((k) => k.trim()).filter(Boolean);
   if (list.length === 0) return true;
-  const words = text.toLowerCase().split(/[^\p{L}\p{N}_]+/u);
-  return list.some((k) => (k.includes(" ") ? text.toLowerCase().includes(k) : words.includes(k)));
+  const tw = words(text);
+  return list.some((k) => {
+    const kw = words(k);
+    // A keyword with no letters or digits (e.g. an emoji) is matched as raw text.
+    if (kw.length === 0) return text.includes(k);
+    for (let i = 0; i + kw.length <= tw.length; i++) if (kw.every((w, j) => tw[i + j] === w)) return true;
+    return false;
+  });
 }
 
 /**

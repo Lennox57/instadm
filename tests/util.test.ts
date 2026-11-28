@@ -10,6 +10,16 @@ test("keywords", () => {
   assert.ok(!matchesKeyword("linkedin", "link"));
   assert.ok(matchesKeyword("please send code now", "send code"));
   assert.ok(!matchesKeyword("nice video", "link"));
+  // Hyphenated keywords used to never match (the comment was split on "-", the keyword was not).
+  assert.ok(matchesKeyword("TEST-LCL", "TEST-LCL"));
+  assert.ok(matchesKeyword("Super ! test-lcl 🙏", "TEST-LCL"));
+  assert.ok(matchesKeyword("test lcl", "TEST-LCL"));
+  assert.ok(matchesKeyword("TEST-LCL", "lien, TEST-LCL"));
+  assert.ok(!matchesKeyword("TEST", "TEST-LCL"));
+  assert.ok(!matchesKeyword("lcl test", "TEST-LCL"));
+  assert.ok(matchesKeyword("Le PRIX stp", "prix"));
+  assert.ok(matchesKeyword("c'est quoi le modèle", "modele"));
+  assert.ok(matchesKeyword("je veux 🔥", "🔥"));
 });
 
 test("webhook signature", () => {
