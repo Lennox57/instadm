@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { getInstagramAccount, resetPageToken, subscribeWebhooks } from "@/lib/ig";
 import { clearSession, isLoggedIn, setSession } from "@/lib/session";
+import { cleanVariants } from "@/lib/util";
 import { clearVideoCache, deleteRule, getRule, setAccount, setRule } from "@/lib/store";
 
 // Instagram rejects DM text over 1000 characters.
@@ -47,13 +48,13 @@ export async function saveRule(_prev: FormState, f: FormData): Promise<FormState
   const rule = {
     enabled: f.get("enabled") === "on",
     keywords: text(f, "keywords", 200),
-    replyText: text(f, "replyText"),
+    dmMessages: cleanVariants(f.getAll("dmMessages"), 1000),
     linkMessage: text(f, "linkMessage"),
     followGate: f.get("followGate") === "on",
     followText: text(f, "followText"),
-    publicReply: text(f, "publicReply", 2000),
+    publicReplies: cleanVariants(f.getAll("publicReplies"), 1000),
   };
-  if (rule.enabled && (!rule.replyText || !rule.linkMessage)) return { error: "Remplis le premier DM et le message avec le lien" };
+  if (rule.enabled && (!rule.dmMessages.length || !rule.linkMessage)) return { error: "Remplis le premier DM et le message avec le lien" };
   if (rule.enabled && rule.followGate && !rule.followText) return { error: "Remplis le message « abonne-toi d’abord »" };
 
   await setRule(mediaId, rule);

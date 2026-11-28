@@ -38,5 +38,5 @@ export async function loadVideos() {
 /** One reel's editor: its rule and analytics if it is automated. */
 export async function loadAutomation(mediaId: string) {
   const [acc, rule, events, media] = await Promise.all([account(), getRule(mediaId), getEvents(mediaId), mediaByIds([mediaId], true)]);
-  return { account: acc, rule, stats: rule ? summarize(events) : undefined, media: media.get(mediaId) };
+  return { account: acc, rule, events, stats: rule ? summarize(events) : undefined, media: media.get(mediaId) };
 }

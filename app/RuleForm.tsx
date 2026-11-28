@@ -3,6 +3,7 @@
 import { useActionState, useState } from "react";
 import { saveRule, type FormState } from "./actions";
 import { SubmitButton, Toast } from "./Forms";
+import { VariantList } from "./VariantList";
 import type { Rule } from "@/lib/store";
 
 export function RuleForm({ mediaId, rule, username }: { mediaId: string; rule: Rule; username: string }) {
@@ -27,10 +28,13 @@ export function RuleForm({ mediaId, rule, username }: { mediaId: string; rule: R
           <input name="keywords" defaultValue={rule.keywords} onChange={set("keywords")} placeholder="lien, prix, info" />
         </label>
 
-        <label>
-          Premier DM <span className="hint">{"{username}"} est remplacé par son pseudo.</span>
-          <textarea name="replyText" rows={2} defaultValue={rule.replyText} onChange={set("replyText")} />
-        </label>
+        <VariantList
+          name="dmMessages"
+          legend="Premier DM"
+          hint={"{username} est remplacé par son pseudo."}
+          values={rule.dmMessages}
+          onChange={(dmMessages) => setDraft((d) => ({ ...d, dmMessages }))}
+        />
 
         <label>
           Message avec le lien <span className="hint">Ce que tu as promis dans le reel.</span>
@@ -51,11 +55,14 @@ export function RuleForm({ mediaId, rule, username }: { mediaId: string; rule: R
           <input type="hidden" name="followText" value={draft.followText} />
         )}
 
-        <label>
-          Réponse publique sous le commentaire{" "}
-          <span className="hint">Publiée après le DM pour que la personne pense à vérifier ses messages. Une par ligne, tirée au hasard. Laisse vide pour désactiver.</span>
-          <textarea name="publicReply" rows={3} defaultValue={rule.publicReply ?? ""} onChange={set("publicReply")} />
-        </label>
+        <VariantList
+          name="publicReplies"
+          legend="Réponse publique sous le commentaire"
+          hint="Publiée après le DM pour que la personne pense à vérifier ses messages. Laisse vide pour désactiver."
+          values={rule.publicReplies}
+          onChange={(publicReplies) => setDraft((d) => ({ ...d, publicReplies }))}
+          rows={1}
+        />
 
         <div className="row">
           <SubmitButton label="Enregistrer la règle" busy="Enregistrement…" className="button primary" pending={pending} />
@@ -69,18 +76,27 @@ export function RuleForm({ mediaId, rule, username }: { mediaId: string; rule: R
   );
 }
 
-/** What a commenter sees in their Instagram inbox, updated as you type. */
+/** What a commenter sees in their Instagram inbox, updated as you type. Cycles through the variants on demand. */
 function Preview({ rule, username }: { rule: Rule; username: string }) {
   const name = "sam";
-  const greeting = rule.replyText.replaceAll("{username}", name).trim();
+  const [n, setN] = useState(0);
+  const dms = rule.dmMessages.map((m) => m.trim()).filter(Boolean);
+  const replies = rule.publicReplies.map((r) => r.trim()).filter(Boolean);
+  const variants = Math.max(dms.length, replies.length, 1);
+  const greeting = (dms[n % Math.max(dms.length, 1)] ?? "").replaceAll("{username}", name);
+  const publicReply = replies[n % Math.max(replies.length, 1)];
   const link = rule.linkMessage.trim() || "Ton lien apparaît ici";
   const keyword = rule.keywords.split(",")[0]?.trim() || "le lien stp 🙏";
-  const publicReply = (rule.publicReply ?? "").split("\n").map((l) => l.trim()).find(Boolean);
 
   return (
     <aside className="phone" aria-label="Aperçu du DM">
       <div className="phone-head">
         <span className="avatar sm">{username[0]?.toUpperCase()}</span>@{username}
+        {variants > 1 && (
+          <button type="button" className="button ghost small phone-cycle" onClick={() => setN((x) => x + 1)} title="Voir une autre variante">
+            Variante {(n % variants) + 1}/{variants} ›
+          </button>
+        )}
       </div>
       <div className="phone-note">@{name} a commenté « {keyword} » sur ton reel</div>
       {publicReply && <div className="phone-note">Tu as répondu publiquement : « {publicReply} »</div>}

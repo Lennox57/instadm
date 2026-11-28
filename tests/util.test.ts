@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { change, daily, firstDm, matchesKeyword, pickLine, summarize, readSigned, signValue, verifySignature } from "../lib/util.ts";
+import { change, cleanVariants, daily, firstDm, matchesKeyword, migrateRule, pickVariant, summarize, readSigned, signValue, variantId, variantStats, verifySignature } from "../lib/util.ts";
 
 test("keywords", () => {
   assert.ok(matchesKeyword("anything", ""));
@@ -30,10 +30,10 @@ test("signed session", () => {
 });
 
 test("first DM", () => {
-  const rule = { replyText: "Hey {username}!", linkMessage: "https://x.dev", followGate: false };
-  assert.deepEqual(firstDm(rule, "sam"), { text: "Hey sam!\n\nhttps://x.dev", withButton: false });
-  assert.deepEqual(firstDm({ ...rule, followGate: true }, "sam"), { text: "Hey sam!", withButton: true });
-  assert.equal(firstDm({ ...rule, replyText: "" }, "sam").text, "https://x.dev");
+  const rule = { linkMessage: "https://x.dev", followGate: false };
+  assert.deepEqual(firstDm(rule, "Hey {username}!", "sam"), { text: "Hey sam!\n\nhttps://x.dev", withButton: false });
+  assert.deepEqual(firstDm({ ...rule, followGate: true }, "Hey {username}!", "sam"), { text: "Hey sam!", withButton: true });
+  assert.equal(firstDm(rule, "", "sam").text, "https://x.dev");
 });
 
 test("summarize", () => {
@@ -67,7 +67,46 @@ test("daily + change", () => {
   assert.equal(change(5, 0), null);
 });
 
-test("pickLine", () => {
-  assert.equal(pickLine("a\n\n b \nc", () => 0.5), "b");
-  assert.equal(pickLine("  \n", () => 0), null);
+test("pickVariant is uniform over non-empty variants", () => {
+  assert.equal(pickVariant(["a", "  ", " b ", "c"], () => 0.5), "b");
+  assert.equal(pickVariant(["a", "b", "c"], () => 0.999), "c");
+  assert.equal(pickVariant(["", "  "], () => 0), null);
+  const seen = new Map<string, number>();
+  for (let i = 0; i < 30000; i++) {
+    const v = pickVariant(["a", "b", "c"])!;
+    seen.set(v, (seen.get(v) ?? 0) + 1);
+  }
+  for (const n of seen.values()) assert.ok(Math.abs(n - 10000) < 600, `count ${n} too far from 10000`);
+});
+
+test("cleanVariants", () => {
+  assert.deepEqual(cleanVariants([" a ", "", "  ", "bcdef"], 3), ["a", "bcd"]);
+  assert.equal(cleanVariants(Array(15).fill("x"), 5).length, 10);
+});
+
+test("migrateRule", () => {
+  const old = { enabled: true, replyText: " Hi ", publicReply: "one\n\n two " };
+  assert.deepEqual(migrateRule(old, ["d"]), { rule: { enabled: true, dmMessages: ["Hi"], publicReplies: ["one", "two"] }, migrated: true });
+  assert.deepEqual(migrateRule({ replyText: "Hi" }, ["d"]).rule, { dmMessages: ["Hi"], publicReplies: ["d"] });
+  assert.deepEqual(migrateRule({ replyText: "Hi", publicReply: "" }, ["d"]).rule.publicReplies, []);
+  const fresh = { dmMessages: ["x"], publicReplies: [] };
+  assert.deepEqual(migrateRule(fresh, ["d"]), { rule: fresh, migrated: false });
+});
+
+test("variantStats", () => {
+  const [a, b] = ["Hello", "Hi"];
+  const s = variantStats(
+    [a, b],
+    [
+      { at: 1, igsid: "p1", text: "x", status: "button_sent", dmVariant: variantId(a) },
+      { at: 2, igsid: "p1", status: "link_sent" },
+      { at: 3, igsid: "p2", text: "x", status: "button_sent", dmVariant: variantId(a) },
+      { at: 4, igsid: "p3", text: "x", status: "button_sent", dmVariant: variantId(b) },
+      { at: 5, igsid: "p4", text: "x", status: "button_sent", dmVariant: variantId("removed") },
+    ],
+    "dm",
+  );
+  assert.deepEqual(s.rows.map((r) => [r.text, r.sent, r.share, r.linked]), [["Hello", 2, 50, 1], ["Hi", 1, 25, 0]]);
+  assert.equal(s.other, 1);
+  assert.equal(s.total, 4);
 });

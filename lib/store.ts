@@ -1,6 +1,6 @@
 import { Redis } from "@upstash/redis";
 import type { Media } from "./ig";
-import type { DmEvent } from "./util";
+import { migrateRule, type DmEvent } from "./util";
 
 // Vercel's Upstash integration sets KV_REST_API_*; a direct Upstash setup uses UPSTASH_REDIS_REST_*.
 const redis = new Redis({
@@ -16,11 +16,11 @@ export type Account = { igId: string; username: string };
 export type Rule = {
   enabled: boolean;
   keywords: string; // comma-separated, empty = any comment
-  replyText: string; // first DM sent as a reply to the comment
+  dmMessages: string[]; // 1-10 variants of the first DM (reply to the comment); one is picked at random per comment
   linkMessage: string; // the promised link / repo / code
   followGate: boolean;
   followText: string; // sent when follow gate is on and they don't follow yet
-  publicReply?: string; // replies posted under the comment, one per line (random pick); empty = off; missing on older rules
+  publicReplies: string[]; // 0-10 variants posted under the comment, one picked at random; empty = off
 };
 
 export const getAccount = () => redis.get<Account>("account");
@@ -29,15 +29,41 @@ export const setAccount = (a: Account) => redis.set("account", a);
 export const DEFAULT_RULE: Rule = {
   enabled: true,
   keywords: "",
-  replyText: "Salut {username} ! Merci pour ton commentaire 🙌 Voici ce que je t'avais promis :",
+  dmMessages: [
+    "Salut {username} ! Merci pour ton commentaire 🙌 Voici ce que je t'avais promis :",
+    "Hello {username} 👋 Merci d'avoir commenté ! Comme promis :",
+  ],
   linkMessage: "",
   followGate: false,
   followText: "Presque ! Abonne-toi d'abord, puis appuie sur « Je suis abonné ✅ » et je t'envoie le lien 🙏",
-  publicReply: "Je t'ai envoyé un DM 📩\nRegarde tes DM 🔥\nC'est envoyé ! Vérifie tes demandes de messages si tu ne le vois pas 📬",
+  publicReplies: [
+    "Je t'ai envoyé un DM 📩",
+    "Regarde tes DM 🔥",
+    "C'est envoyé ! Vérifie tes demandes de messages si tu ne le vois pas 📬",
+  ],
 };
 
-export const getRules = async () => (await redis.hgetall<Record<string, Rule>>("rules")) ?? {};
-export const getRule = (mediaId: string) => redis.hget<Rule>("rules", mediaId);
+// Rules saved before variants existed (replyText / publicReply strings) are converted on first read and written
+// back, so the Upstash data migrates itself without a one-off script.
+async function migrated(rules: Record<string, Rule>) {
+  const changed: Record<string, Rule> = {};
+  for (const [id, raw] of Object.entries(rules)) {
+    const { rule, migrated } = migrateRule(raw, DEFAULT_RULE.publicReplies);
+    rules[id] = rule as Rule;
+    if (migrated) changed[id] = rule as Rule;
+  }
+  if (Object.keys(changed).length) {
+    await redis.hset("rules", changed).catch((e) => console.error("Rule migration write failed:", e));
+    console.log(`Migrated ${Object.keys(changed).length} rule(s) to message variants`);
+  }
+  return rules;
+}
+
+export const getRules = async () => migrated((await redis.hgetall<Record<string, Rule>>("rules")) ?? {});
+export async function getRule(mediaId: string) {
+  const rule = await redis.hget<Rule>("rules", mediaId);
+  return rule ? (await migrated({ [mediaId]: rule }))[mediaId] : null;
+}
 export const setRule = (mediaId: string, rule: Rule) => redis.hset("rules", { [mediaId]: rule });
 export const deleteRule = (mediaId: string) => Promise.all([redis.hdel("rules", mediaId), redis.del(`events:${mediaId}`)]);
 

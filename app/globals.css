@@ -227,3 +227,14 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
   .toast { animation-name: toast-fade; }
   @keyframes toast-fade { 0%, 85% { opacity: 1; } 100% { opacity: 0; visibility: hidden; } }
 }
+
+/* Message variants */
+.variants { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.variants legend { display: flex; flex-direction: column; gap: 6px; padding: 0; margin-bottom: 6px; font-size: 13px; font-weight: 700; }
+.variants > .hint { margin: 0; font-size: 12px; }
+.variant { display: flex; align-items: flex-start; gap: 8px; }
+.variant textarea { flex: 1; min-width: 0; }
+.variant .icon-btn { flex: none; margin-top: 4px; font-size: 13px; }
+.phone-cycle { margin-left: auto; font-size: 11px; padding: 3px 8px; }
+.variant-stats td.text { max-width: 360px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.variant-stats .meter { width: 80px; }

@@ -28,17 +28,27 @@ export function matchesKeyword(text: string, keywords: string) {
  * Without the follow gate it carries the link itself, so no reply/webhook round-trip is needed.
  */
 export function firstDm(
-  rule: { replyText: string; linkMessage: string; followGate: boolean },
+  rule: { linkMessage: string; followGate: boolean },
+  dmMessage: string,
   username: string,
 ) {
-  const greeting = rule.replyText.replaceAll("{username}", username).trim();
+  const greeting = dmMessage.replaceAll("{username}", username).trim();
   if (rule.followGate) return { text: greeting, withButton: true };
   return { text: [greeting, rule.linkMessage.trim()].filter(Boolean).join("\n\n").slice(0, 1000), withButton: false };
 }
 
 /** What happened to one commenter on one automated video. Comment events carry `text`. */
 export type DmStatus = "paused" | "no_match" | "failed" | "button_sent" | "follow_asked" | "link_sent";
-export type DmEvent = { at: number; igsid: string; username?: string; text?: string; status: DmStatus };
+// dmVariant / replyVariant: variantId() of the first-DM and public-reply variants that went out with this comment.
+export type DmEvent = {
+  at: number;
+  igsid: string;
+  username?: string;
+  text?: string;
+  status: DmStatus;
+  dmVariant?: string;
+  replyVariant?: string;
+};
 export type Person = { igsid: string; username?: string; text?: string; at: number; status: DmStatus };
 
 // Later in this list = further along; a person's row shows the furthest status they reached.
@@ -86,10 +96,71 @@ export function daily(events: DmEvent[], days: number, now = Date.now()) {
 /** Percent change from `before` to `after`; null when there is nothing to compare against. */
 export const change = (after: number, before: number) => (before ? Math.round(((after - before) / before) * 100) : null);
 
-/** One random non-empty line, so public replies aren't identical on every comment. */
-export function pickLine(text: string, rand = Math.random) {
-  const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
-  return lines.length ? lines[Math.floor(rand() * lines.length)] : null;
+// ─── Message variants ────────────────────────────────────────────────────
+// A rule holds 1-10 first-DM variants and 0-10 public-reply variants; each trigger picks one uniformly at random.
+
+export const MAX_VARIANTS = 10;
+
+/** One variant picked uniformly at random among the non-empty ones; null if there are none. */
+export function pickVariant(variants: string[], rand = Math.random) {
+  const list = variants.map((v) => v.trim()).filter(Boolean);
+  return list.length ? list[Math.floor(rand() * list.length)] : null;
+}
+
+/** Short stable id of a variant's text, logged with each event so stats survive reordering and edits elsewhere. */
+export const variantId = (text: string) => createHmac("sha256", "variant").update(text.trim()).digest("hex").slice(0, 10);
+
+/** Trims, drops empty entries and caps the count and length of a list of variants coming from the form. */
+export const cleanVariants = (values: unknown[], maxLength: number) =>
+  values.map((v) => String(v ?? "").trim().slice(0, maxLength)).filter(Boolean).slice(0, MAX_VARIANTS);
+
+type StoredRule = { replyText?: string; publicReply?: string; dmMessages?: string[]; publicReplies?: string[] };
+
+/**
+ * Rules saved before variants existed have `replyText` (one first DM) and `publicReply` (one reply per line, or
+ * missing = default). Returns the rule with `dmMessages` / `publicReplies` arrays and whether it had to be converted.
+ */
+export function migrateRule<R extends StoredRule>(raw: R, defaultReplies: string[]) {
+  if (Array.isArray(raw.dmMessages) && Array.isArray(raw.publicReplies)) return { rule: raw, migrated: false };
+  const { replyText, publicReply, ...rest } = raw;
+  const rule = {
+    ...rest,
+    dmMessages: raw.dmMessages ?? (replyText?.trim() ? [replyText.trim()] : []),
+    publicReplies: raw.publicReplies ?? (publicReply === undefined ? defaultReplies : cleanVariants(publicReply.split("\n"), 1000)),
+  };
+  return { rule, migrated: true };
+}
+
+export type VariantStat = { text: string; sent: number; share: number; linked?: number };
+
+/**
+ * How often each current variant went out, from the events' variant ids. Events whose id matches no current
+ * variant (edited or removed since) are counted in `other`. For first-DM variants, `linked` = how many of the
+ * people who got that variant ended up with the link.
+ */
+export function variantStats(variants: string[], events: DmEvent[], kind: "dm" | "reply") {
+  const key = kind === "dm" ? "dmVariant" : "replyVariant";
+  const counts = new Map<string, number>();
+  const byPerson = new Map<string, string>(); // igsid -> variant id of their latest triggering comment
+  const linked = new Set<string>();
+  for (const e of [...events].sort((a, b) => a.at - b.at)) {
+    const id = e[key];
+    if (id) {
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+      byPerson.set(e.igsid, id);
+    }
+    if (e.status === "link_sent") linked.add(e.igsid);
+  }
+  const total = [...counts.values()].reduce((a, b) => a + b, 0);
+  const ids = variants.map(variantId);
+  const rows: VariantStat[] = variants.map((text, i) => {
+    const sent = counts.get(ids[i]) ?? 0;
+    const row: VariantStat = { text, sent, share: total ? Math.round((sent / total) * 100) : 0 };
+    if (kind === "dm") row.linked = [...byPerson].filter(([p, id]) => id === ids[i] && linked.has(p)).length;
+    return row;
+  });
+  const other = total - rows.reduce((a, r) => a + r.sent, 0);
+  return { rows, other, total };
 }
 
 /** Signed session value: "<igId>.<hmac>". */

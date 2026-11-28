@@ -1,6 +1,6 @@
 import { followsMe, replyToComment, sendDM, sendPrivateReply, sendPrivateText } from "./ig";
-import { clearPending, DEFAULT_RULE, firstTime, getAccount, getPending, getRule, logEvent, setPending, type Account } from "./store";
-import { firstDm, matchesKeyword, pickLine, type DmStatus } from "./util";
+import { clearPending, firstTime, getAccount, getPending, getRule, logEvent, setPending, type Account } from "./store";
+import { firstDm, matchesKeyword, pickVariant, variantId, type DmEvent, type DmStatus } from "./util";
 
 // Quick-reply titles are cut at 20 characters.
 const linkButton = (mediaId: string) => ({ content_type: "text" as const, title: "Envoie-moi le lien", payload: `GET:${mediaId}` });
@@ -38,21 +38,24 @@ async function onComment(account: Account, v: CommentValue) {
   if (!(await firstTime(`c:${commentId}`))) return console.log("Comment skipped: already handled");
 
   // Every comment on an automated video is recorded, so the dashboard shows who commented and what they got.
-  const log = (status: DmStatus) =>
-    logEvent(mediaId, { at: Date.now(), igsid: from, username: v.from?.username, text: v.text ?? "", status });
+  const log = (status: DmStatus, variants?: Pick<DmEvent, "dmVariant" | "replyVariant">) =>
+    logEvent(mediaId, { at: Date.now(), igsid: from, username: v.from?.username, text: v.text ?? "", status, ...variants });
   if (!rule.enabled) return log("paused");
   if (!matchesKeyword(v.text ?? "", rule.keywords)) return log("no_match");
 
-  const dm = firstDm(rule, v.from?.username ?? "toi");
+  // One variant of each message, picked uniformly at random per comment.
+  const dmMessage = pickVariant(rule.dmMessages) ?? "";
+  const dm = firstDm(rule, dmMessage, v.from?.username ?? "toi");
+  let status: DmStatus;
   try {
     if (!dm.withButton) {
       await sendPrivateText(account.igId, commentId, dm.text);
-      await log("link_sent");
+      status = "link_sent";
       console.log(`Link sent directly for comment ${commentId}`);
     } else {
       await setPending(from, mediaId);
       await sendPrivateReply(account.igId, commentId, dm.text, linkButton(mediaId));
-      await log("button_sent");
+      status = "button_sent";
       console.log(`Private reply with button sent for comment ${commentId}`);
     }
   } catch (err) {
@@ -60,15 +63,19 @@ async function onComment(account: Account, v: CommentValue) {
     throw err;
   }
 
-  // Public "check your DMs" nudge, only after the DM went out. Rules saved before this feature get the default.
-  const reply = pickLine(rule.publicReply ?? DEFAULT_RULE.publicReply ?? "");
-  if (!reply) return;
-  try {
-    await replyToComment(commentId, reply);
-    console.log(`Public reply posted on comment ${commentId}`);
-  } catch (err) {
-    console.error("Public reply failed (DM was still sent):", err);
+  // Public "check your DMs" nudge, only after the DM went out. Logged with the event only if it was posted.
+  const reply = pickVariant(rule.publicReplies);
+  let replyVariant: string | undefined;
+  if (reply) {
+    try {
+      await replyToComment(commentId, reply);
+      replyVariant = variantId(reply);
+      console.log(`Public reply posted on comment ${commentId}`);
+    } catch (err) {
+      console.error("Public reply failed (DM was still sent):", err);
+    }
   }
+  await log(status, { dmVariant: dmMessage ? variantId(dmMessage) : undefined, replyVariant });
 }
 
 /** Step 2: they tap a button (or type anything) -> follow check -> link or "follow first". */

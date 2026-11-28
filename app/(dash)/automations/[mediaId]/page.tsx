@@ -6,12 +6,13 @@ import { Icon } from "../../../icons";
 import { RuleForm } from "../../../RuleForm";
 import { Avatar, Stat, StatusBadge, Thumb, ago, fmtDate } from "../../../ui";
 import { DEFAULT_RULE } from "@/lib/store";
+import { variantStats, type DmEvent } from "@/lib/util";
 
 export default async function AutomationPage({ params }: PageProps<"/automations/[mediaId]">) {
   const { mediaId } = await params;
   if (!/^\d+$/.test(mediaId)) notFound();
 
-  const { account, rule, stats, media } = await loadAutomation(mediaId);
+  const { account, rule, events, stats, media } = await loadAutomation(mediaId);
   const existing = rule ? { rule } : undefined;
   const people = stats?.rows.length ?? 0;
 
@@ -54,8 +55,10 @@ export default async function AutomationPage({ params }: PageProps<"/automations
         <div className="panel-head">
           <h2>{existing ? "Réglages" : "Configurer le DM"}</h2>
         </div>
-        <RuleForm mediaId={mediaId} rule={existing ? { ...existing.rule, publicReply: existing.rule.publicReply ?? DEFAULT_RULE.publicReply } : DEFAULT_RULE} username={account.username} />
+        <RuleForm mediaId={mediaId} rule={rule ?? DEFAULT_RULE} username={account.username} />
       </section>
+
+      {rule && <VariantStats dmMessages={rule.dmMessages} publicReplies={rule.publicReplies} events={events} />}
 
       {existing && (
         <section className="panel">
@@ -110,5 +113,59 @@ export default async function AutomationPage({ params }: PageProps<"/automations
         </section>
       )}
     </>
+  );
+}
+
+/** How many times each variant went out, to check the random pick is even and spot a variant that converts worse. */
+function VariantStats({ dmMessages, publicReplies, events }: { dmMessages: string[]; publicReplies: string[]; events: DmEvent[] }) {
+  const tables = [
+    { title: "Premier DM", stats: variantStats(dmMessages, events, "dm"), linked: true },
+    { title: "Réponse publique", stats: variantStats(publicReplies, events, "reply"), linked: false },
+  ].filter((t) => t.stats.rows.length > 1 || t.stats.other > 0);
+  if (!tables.length) return null;
+
+  return (
+    <section className="panel">
+      <div className="panel-head">
+        <h2>Variantes</h2>
+      </div>
+      {tables.map(({ title, stats, linked }) => (
+        <div key={title} className="table-wrap variant-stats">
+          <table>
+            <thead>
+              <tr>
+                <th>{title}</th>
+                <th className="num">Envois</th>
+                <th>Part</th>
+                {linked && <th className="num">Lien reçu</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {stats.rows.map((r, i) => (
+                <tr key={i}>
+                  <td className="text" title={r.text}>{r.text}</td>
+                  <td className="num">{r.sent}</td>
+                  <td>
+                    <div className="meter" title={`${r.share} % des envois`}>
+                      <span style={{ width: `${r.share}%` }} />
+                    </div>
+                  </td>
+                  {linked && <td className="num">{r.sent ? `${Math.round(((r.linked ?? 0) / r.sent) * 100)} %` : "–"}</td>}
+                </tr>
+              ))}
+              {stats.other > 0 && (
+                <tr>
+                  <td className="text muted">Anciennes variantes (modifiées ou supprimées)</td>
+                  <td className="num">{stats.other}</td>
+                  <td />
+                  {linked && <td />}
+                </tr>
+              )}
+            </tbody>
+          </table>
+          {stats.total === 0 && <p className="muted">Aucun envoi pour l’instant.</p>}
+        </div>
+      ))}
+    </section>
   );
 }
