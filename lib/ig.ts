@@ -1,23 +1,55 @@
 // Instagram API with Facebook Login: graph.facebook.com + a Page access token for the Page linked to the IG account.
 // With a Page token, /me is the Page; DMs and webhook subscriptions go through it.
+// IG_ACCESS_TOKEN may be either that Page token or a user token (Facebook Login for Business). For a user token
+// we look up /me/accounts and swap in the token of the first Page that has a linked Instagram account.
 const GRAPH = "https://graph.facebook.com/v27.0";
 
-const token = () => process.env.IG_ACCESS_TOKEN!;
-
-async function call<T>(path: string, init?: RequestInit): Promise<T> {
+async function rawCall<T>(path: string, token: string, init?: RequestInit): Promise<T> {
   const sep = path.includes("?") ? "&" : "?";
-  const res = await fetch(`${GRAPH}${path}${sep}access_token=${encodeURIComponent(token())}`, init);
+  const res = await fetch(`${GRAPH}${path}${sep}access_token=${encodeURIComponent(token)}`, init);
   const body = await res.json().catch(() => ({}));
   if (!res.ok || body.error) throw new Error(`Instagram API ${res.status}: ${JSON.stringify(body.error ?? body)}`);
   return body as T;
 }
+
+type PageAccount = { id: string; name: string; access_token?: string; instagram_business_account?: { id: string; username?: string } };
+
+async function resolvePageToken(envToken: string): Promise<string> {
+  try {
+    const r = await rawCall<{ data?: PageAccount[] }>(
+      "/me/accounts?fields=id,name,access_token,instagram_business_account{id,username}",
+      envToken,
+    );
+    const page = r.data?.find((p) => p.instagram_business_account && p.access_token);
+    if (page?.access_token) return page.access_token;
+  } catch {
+    // A Page token has no /me/accounts edge: it is already the token we need.
+  }
+  return envToken;
+}
+
+// Cached per server instance; reset on failure so a fixed token is picked up on the next call.
+let cached: { env: string; page: Promise<string> } | undefined;
+function token(): Promise<string> {
+  const env = process.env.IG_ACCESS_TOKEN!;
+  if (!cached || cached.env !== env) {
+    const page = resolvePageToken(env);
+    cached = { env, page };
+    page.catch(() => (cached = undefined));
+  }
+  return cached.page;
+}
+
+const call = async <T>(path: string, init?: RequestInit): Promise<T> => rawCall<T>(path, await token(), init);
 
 export async function getInstagramAccount() {
   const r = await call<{ id: string; instagram_business_account?: { id: string; username: string } }>(
     "/me?fields=id,instagram_business_account{id,username}",
   );
   const ig = r.instagram_business_account;
-  if (!ig) throw new Error("IG_ACCESS_TOKEN must be a Page token for a Page linked to your Instagram account");
+  if (!ig) throw new Error(
+      "IG_ACCESS_TOKEN must be a Page token, or a user token with access to a Page linked to your Instagram account",
+    );
   return { igId: ig.id, username: ig.username };
 }
 
