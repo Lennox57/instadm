@@ -15,33 +15,33 @@ export type FormState = { ok?: boolean; error?: string; at?: number };
 
 export async function login(_prev: FormState, f: FormData): Promise<FormState> {
   const expected = process.env.DASHBOARD_PASSWORD;
-  if (!expected) return { error: "DASHBOARD_PASSWORD is not set on the server" };
+  if (!expected) return { error: "DASHBOARD_PASSWORD n’est pas défini sur le serveur" };
   // Hash both sides so the comparison is constant-time regardless of length.
-  if (!timingSafeEqual(hash(String(f.get("password") ?? "")), hash(expected))) return { error: "Wrong password" };
+  if (!timingSafeEqual(hash(String(f.get("password") ?? "")), hash(expected))) return { error: "Mot de passe incorrect" };
   await setSession();
   redirect("/");
 }
 
 /** Reads the IG account behind IG_ACCESS_TOKEN and subscribes it to webhooks. Safe to run again after changing the token. */
 export async function connect(): Promise<FormState> {
-  if (!(await isLoggedIn())) return { error: "Session expired, log in again" };
+  if (!(await isLoggedIn())) return { error: "Session expirée, reconnecte-toi" };
   try {
     const account = await getInstagramAccount();
     await subscribeWebhooks();
     await setAccount(account);
   } catch (e) {
     console.error("Connect failed:", e);
-    return { error: e instanceof Error ? e.message : "Could not reach Instagram" };
+    return { error: e instanceof Error ? e.message : "Impossible de joindre Instagram" };
   }
   revalidatePath("/", "layout");
   return { ok: true, at: Date.now() };
 }
 
 export async function saveRule(_prev: FormState, f: FormData): Promise<FormState> {
-  if (!(await isLoggedIn())) return { error: "Session expired, log in again" };
+  if (!(await isLoggedIn())) return { error: "Session expirée, reconnecte-toi" };
 
   const mediaId = text(f, "mediaId", 64);
-  if (!/^\d+$/.test(mediaId)) return { error: "Invalid video" };
+  if (!/^\d+$/.test(mediaId)) return { error: "Vidéo invalide" };
 
   const rule = {
     enabled: f.get("enabled") === "on",
@@ -52,8 +52,8 @@ export async function saveRule(_prev: FormState, f: FormData): Promise<FormState
     followText: text(f, "followText"),
     publicReply: text(f, "publicReply", 2000),
   };
-  if (rule.enabled && (!rule.replyText || !rule.linkMessage)) return { error: "Fill in the reply and the link message" };
-  if (rule.enabled && rule.followGate && !rule.followText) return { error: "Fill in the follow-first message" };
+  if (rule.enabled && (!rule.replyText || !rule.linkMessage)) return { error: "Remplis le premier DM et le message avec le lien" };
+  if (rule.enabled && rule.followGate && !rule.followText) return { error: "Remplis le message « abonne-toi d’abord »" };
 
   await setRule(mediaId, rule);
   // React resets <form action> fields after submit; re-rendering with the saved rule makes the reset show the new values.

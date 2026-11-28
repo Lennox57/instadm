@@ -2,6 +2,7 @@
 
 import { useActionState, useState } from "react";
 import { saveRule, type FormState } from "./actions";
+import { SubmitButton, Toast } from "./Forms";
 import type { Rule } from "@/lib/store";
 
 export function RuleForm({ mediaId, rule, username }: { mediaId: string; rule: Rule; username: string }) {
@@ -18,32 +19,32 @@ export function RuleForm({ mediaId, rule, username }: { mediaId: string; rule: R
 
         <label className="toggle">
           <input type="checkbox" name="enabled" defaultChecked={rule.enabled} />
-          Active: DM people who comment on this reel
+          Active : envoyer un DM aux personnes qui commentent ce reel
         </label>
 
         <label>
-          Trigger keywords <span className="hint">Comma-separated. Leave empty to reply to every comment.</span>
-          <input name="keywords" defaultValue={rule.keywords} onChange={set("keywords")} placeholder="link, repo, code" />
+          Mots-clés déclencheurs <span className="hint">Séparés par des virgules. Laisse vide pour répondre à tous les commentaires.</span>
+          <input name="keywords" defaultValue={rule.keywords} onChange={set("keywords")} placeholder="lien, prix, info" />
         </label>
 
         <label>
-          First DM <span className="hint">{"{username}"} becomes their name.</span>
+          Premier DM <span className="hint">{"{username}"} est remplacé par son pseudo.</span>
           <textarea name="replyText" rows={2} defaultValue={rule.replyText} onChange={set("replyText")} />
         </label>
 
         <label>
-          Link message <span className="hint">What you promised in the reel.</span>
-          <textarea name="linkMessage" rows={3} defaultValue={rule.linkMessage} onChange={set("linkMessage")} placeholder="Here you go: https://github.com/..." />
+          Message avec le lien <span className="hint">Ce que tu as promis dans le reel.</span>
+          <textarea name="linkMessage" rows={3} defaultValue={rule.linkMessage} onChange={set("linkMessage")} placeholder="Et voilà : https://..." />
         </label>
 
         <label className="toggle">
           <input type="checkbox" name="followGate" defaultChecked={rule.followGate} onChange={set("followGate")} />
-          Only send the link to followers
+          Envoyer le lien aux abonnés uniquement
         </label>
 
         {draft.followGate ? (
           <label>
-            Follow-first message <span className="hint">Sent to non-followers with an “I followed ✅” button.</span>
+            Message « abonne-toi d’abord » <span className="hint">Envoyé aux non-abonnés avec un bouton « Je suis abonné ✅ ».</span>
             <textarea name="followText" rows={2} defaultValue={draft.followText} onChange={set("followText")} />
           </label>
         ) : (
@@ -51,18 +52,15 @@ export function RuleForm({ mediaId, rule, username }: { mediaId: string; rule: R
         )}
 
         <label>
-          Public reply under the comment{" "}
-          <span className="hint">Posted after the DM so people know to check their inbox. One per line, picked at random. Leave empty to turn off.</span>
+          Réponse publique sous le commentaire{" "}
+          <span className="hint">Publiée après le DM pour que la personne pense à vérifier ses messages. Une par ligne, tirée au hasard. Laisse vide pour désactiver.</span>
           <textarea name="publicReply" rows={3} defaultValue={rule.publicReply ?? ""} onChange={set("publicReply")} />
         </label>
 
         <div className="row">
-          <button type="submit" className="button primary" disabled={pending}>
-            {pending ? "Saving…" : "Save automation"}
-          </button>
-          <span role="status" className={state.error ? "err" : "ok"}>
-            {state.error ?? (state.ok ? "Saved ✓" : "")}
-          </span>
+          <SubmitButton label="Enregistrer la règle" busy="Enregistrement…" className="button primary" pending={pending} />
+          {state.error && <span role="alert" className="err">{state.error}</span>}
+          <Toast state={state} message="Règle enregistrée" />
         </div>
       </form>
 
@@ -75,25 +73,25 @@ export function RuleForm({ mediaId, rule, username }: { mediaId: string; rule: R
 function Preview({ rule, username }: { rule: Rule; username: string }) {
   const name = "sam";
   const greeting = rule.replyText.replaceAll("{username}", name).trim();
-  const link = rule.linkMessage.trim() || "Your link appears here";
-  const keyword = rule.keywords.split(",")[0]?.trim() || "link please 🙏";
+  const link = rule.linkMessage.trim() || "Ton lien apparaît ici";
+  const keyword = rule.keywords.split(",")[0]?.trim() || "le lien stp 🙏";
   const publicReply = (rule.publicReply ?? "").split("\n").map((l) => l.trim()).find(Boolean);
 
   return (
-    <aside className="phone" aria-label="DM preview">
+    <aside className="phone" aria-label="Aperçu du DM">
       <div className="phone-head">
         <span className="avatar sm">{username[0]?.toUpperCase()}</span>@{username}
       </div>
-      <div className="phone-note">@{name} commented “{keyword}” on your reel</div>
-      {publicReply && <div className="phone-note">You replied publicly: “{publicReply}”</div>}
+      <div className="phone-note">@{name} a commenté « {keyword} » sur ton reel</div>
+      {publicReply && <div className="phone-note">Tu as répondu publiquement : « {publicReply} »</div>}
       {rule.followGate ? (
         <>
           <div className="msg them">{greeting}</div>
-          <span className="quick">Send me the link</span>
-          <div className="msg me">Send me the link</div>
+          <span className="quick">Envoie-moi le lien</span>
+          <div className="msg me">Envoie-moi le lien</div>
           <div className="msg them">{rule.followText}</div>
-          <span className="quick">I followed ✅</span>
-          <div className="phone-note">after they follow and tap</div>
+          <span className="quick">Je suis abonné ✅</span>
+          <div className="phone-note">après abonnement et clic</div>
           <div className="msg them">{link}</div>
         </>
       ) : (

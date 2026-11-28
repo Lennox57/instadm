@@ -27,11 +27,11 @@ export const setAccount = (a: Account) => redis.set("account", a);
 export const DEFAULT_RULE: Rule = {
   enabled: true,
   keywords: "",
-  replyText: "Hey {username}! Thanks for the comment 🙌 Here's what I promised:",
+  replyText: "Salut {username} ! Merci pour ton commentaire 🙌 Voici ce que je t'avais promis :",
   linkMessage: "",
   followGate: false,
-  followText: "Almost there! Please follow me first, then tap “I followed ✅” and I'll send the link 🙏",
-  publicReply: "Sent you a DM 📩\nCheck your DMs 🔥\nJust sent it to you! Check message requests if you don't see it 📬",
+  followText: "Presque ! Abonne-toi d'abord, puis appuie sur « Je suis abonné ✅ » et je t'envoie le lien 🙏",
+  publicReply: "Je t'ai envoyé un DM 📩\nRegarde tes DM 🔥\nC'est envoyé ! Vérifie tes demandes de messages si tu ne le vois pas 📬",
 };
 
 export const getRules = async () => (await redis.hgetall<Record<string, Rule>>("rules")) ?? {};

@@ -2,7 +2,7 @@ import Link from "next/link";
 import { loadDashboard } from "../../data";
 import { DeleteButton, PauseButton } from "../../Forms";
 import { Icon } from "../../icons";
-import { Thumb, reelTitle } from "../../ui";
+import { Thumb, fmtDate, reelTitle } from "../../ui";
 
 export default async function AutomationsPage() {
   const { automations } = await loadDashboard();
@@ -12,21 +12,21 @@ export default async function AutomationsPage() {
     <>
       <header className="page-head">
         <div>
-          <h1>Automations</h1>
+          <h1>Règles</h1>
           <p className="muted">
-            {automations.length} total · {active} active. Each one DMs people who comment on one reel.
+            {automations.length} au total · {active} active{active > 1 ? "s" : ""}. Chaque règle envoie un DM aux personnes qui commentent un reel.
           </p>
         </div>
         <Link href="/automations/new" className="button primary">
           <Icon name="plus" size={16} />
-          New automation
+          Nouvelle règle
         </Link>
       </header>
 
       <section className="panel">
         {automations.length === 0 ? (
           <p className="muted">
-            No automations yet. <Link href="/automations/new">Pick a reel to automate</Link>.
+            Aucune règle pour l’instant. <Link href="/automations/new">Choisis un reel à automatiser</Link>.
           </p>
         ) : (
           <div className="table-wrap">
@@ -34,12 +34,12 @@ export default async function AutomationsPage() {
               <thead>
                 <tr>
                   <th>Reel</th>
-                  <th>Trigger</th>
-                  <th>Delivery</th>
-                  <th>Status</th>
-                  <th className="num">Comments</th>
-                  <th className="num">DMs</th>
-                  <th className="num">Links</th>
+                  <th>Déclencheur</th>
+                  <th>Envoi</th>
+                  <th>Statut</th>
+                  <th className="num">Commentaires</th>
+                  <th className="num">DM</th>
+                  <th className="num">Liens</th>
                   <th aria-label="Actions" />
                 </tr>
               </thead>
@@ -52,15 +52,15 @@ export default async function AutomationsPage() {
                         <div style={{ minWidth: 0 }}>
                           {reelTitle(a.media) && <strong className="item-title" style={{ display: "block", maxWidth: 240 }}>{reelTitle(a.media)}</strong>}
                           <div className={reelTitle(a.media) ? "item-sub" : undefined}>
-                            {a.media ? new Date(a.media.timestamp).toLocaleDateString() : "Deleted reel"}
+                            {a.media ? fmtDate(a.media.timestamp) : "Reel supprimé"}
                           </div>
                         </div>
                       </Link>
                     </td>
-                    <td className="clip">{a.rule.keywords || <span className="muted">Any comment</span>}</td>
-                    <td>{a.rule.followGate ? "Followers only" : "Link in first DM"}</td>
+                    <td className="clip">{a.rule.keywords || <span className="muted">Tous les commentaires</span>}</td>
+                    <td>{a.rule.followGate ? "Abonnés uniquement" : "Lien dans le 1er DM"}</td>
                     <td>
-                      <span className={`badge ${a.rule.enabled ? "good" : "muted"}`}>{a.rule.enabled ? "Active" : "Paused"}</span>
+                      <span className={`badge ${a.rule.enabled ? "good" : "muted"}`}>{a.rule.enabled ? "Active" : "En pause"}</span>
                     </td>
                     <td className="num">{a.stats.comments}</td>
                     <td className="num">{a.stats.dmsSent}</td>
@@ -70,7 +70,7 @@ export default async function AutomationsPage() {
                         <PauseButton mediaId={a.mediaId} enabled={a.rule.enabled} />
                         <Link href={`/automations/${a.mediaId}`} className="button ghost small">
                           <Icon name="edit" size={15} />
-                          Edit
+                          Modifier
                         </Link>
                         <DeleteButton mediaId={a.mediaId} />
                       </div>

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { loadDashboard } from "../../../data";
-import { Thumb } from "../../../ui";
+import { Thumb, fmtDate } from "../../../ui";
 
 export default async function NewAutomationPage() {
   const { videos, videosError, automations } = await loadDashboard();
@@ -11,24 +11,24 @@ export default async function NewAutomationPage() {
       <header className="page-head">
         <div>
           <div className="crumbs">
-            <Link href="/automations">Automations</Link> / New
+            <Link href="/automations">Règles</Link> / Nouvelle
           </div>
-          <h1>Pick a reel</h1>
-          <p className="muted">Step 1 of 2: choose the reel whose commenters should get your link.</p>
+          <h1>Choisis un reel</h1>
+          <p className="muted">Étape 1 sur 2 : choisis le reel dont les commentateurs recevront ton lien.</p>
         </div>
       </header>
 
-      {videosError && <p className="err">Could not load your videos. Check IG_ACCESS_TOKEN, then click Reconnect.</p>}
-      {!videosError && videos.length === 0 && <p className="muted">No videos found on this account.</p>}
+      {videosError && <p className="err">Impossible de charger tes vidéos. Vérifie IG_ACCESS_TOKEN, puis clique sur Reconnecter.</p>}
+      {!videosError && videos.length === 0 && <p className="muted">Aucune vidéo trouvée sur ce compte.</p>}
 
       <div className="picker">
         {videos.map((v) => (
           <Link key={v.id} href={`/automations/${v.id}`} className="pick">
             <Thumb media={v} size={160} />
             <span className="pick-meta">
-              {new Date(v.timestamp).toLocaleDateString()} · {v.comments_count ?? 0} comments
+              {fmtDate(v.timestamp)} · {v.comments_count ?? 0} commentaire{(v.comments_count ?? 0) > 1 ? "s" : ""}
             </span>
-            {automated.has(v.id) && <span className="badge good pick-badge">Automated · Edit</span>}
+            {automated.has(v.id) && <span className="badge good pick-badge">Automatisé · Modifier</span>}
           </Link>
         ))}
       </div>

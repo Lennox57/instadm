@@ -3,8 +3,8 @@ import { clearPending, DEFAULT_RULE, firstTime, getAccount, getPending, getRule,
 import { firstDm, matchesKeyword, pickLine, type DmStatus } from "./util";
 
 // Quick-reply titles are cut at 20 characters.
-const linkButton = (mediaId: string) => ({ content_type: "text" as const, title: "Send me the link", payload: `GET:${mediaId}` });
-const followedButton = (mediaId: string) => ({ content_type: "text" as const, title: "I followed ✅", payload: `GET:${mediaId}` });
+const linkButton = (mediaId: string) => ({ content_type: "text" as const, title: "Envoie-moi le lien", payload: `GET:${mediaId}` });
+const followedButton = (mediaId: string) => ({ content_type: "text" as const, title: "Je suis abonné ✅", payload: `GET:${mediaId}` });
 
 type CommentValue = {
   id?: string;
@@ -43,7 +43,7 @@ async function onComment(account: Account, v: CommentValue) {
   if (!rule.enabled) return log("paused");
   if (!matchesKeyword(v.text ?? "", rule.keywords)) return log("no_match");
 
-  const dm = firstDm(rule, v.from?.username ?? "there");
+  const dm = firstDm(rule, v.from?.username ?? "toi");
   try {
     if (!dm.withButton) {
       await sendPrivateText(account.igId, commentId, dm.text);

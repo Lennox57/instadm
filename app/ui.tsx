@@ -3,12 +3,12 @@ import type { Media } from "@/lib/ig";
 import type { DmStatus } from "@/lib/util";
 
 const STATUS: Record<DmStatus, [label: string, tone: string]> = {
-  link_sent: ["Link sent", "good"],
-  follow_asked: ["Asked to follow", "warn"],
-  button_sent: ["Waiting for tap", "info"],
-  failed: ["Failed", "bad"],
-  no_match: ["No keyword", "muted"],
-  paused: ["Paused", "muted"],
+  link_sent: ["Lien envoyé", "good"],
+  follow_asked: ["Abonnement demandé", "warn"],
+  button_sent: ["En attente du clic", "info"],
+  failed: ["Échec", "bad"],
+  no_match: ["Pas de mot-clé", "muted"],
+  paused: ["En pause", "muted"],
 };
 
 export const StatusBadge = ({ status }: { status: DmStatus }) => (
@@ -27,7 +27,7 @@ export const Stat = ({ icon, label, value, delta }: { icon: IconName; label: str
         <strong>{value}</strong>
         {delta != null && (
           <span className={`delta ${delta >= 0 ? "up" : "down"}`}>
-            {delta >= 0 ? "▲" : "▼"} {Math.abs(delta)}% vs last week
+            {delta >= 0 ? "▲" : "▼"} {Math.abs(delta)} % vs semaine dernière
           </span>
         )}
       </div>
@@ -53,11 +53,15 @@ export const Thumb = ({ media, size = 48 }: { media?: Media; size?: number }) =>
 
 export const ago = (at: number) => {
   const m = Math.round((Date.now() - at) / 60000);
-  if (m < 1) return "just now";
-  if (m < 60) return `${m}m ago`;
-  if (m < 1440) return `${Math.round(m / 60)}h ago`;
-  return new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  if (m < 1) return "à l’instant";
+  if (m < 60) return `il y a ${m} min`;
+  if (m < 1440) return `il y a ${Math.round(m / 60)} h`;
+  return fmtDate(at, { day: "numeric", month: "short" });
 };
+
+/** Dates in French, Paris time (the server runs in UTC). */
+export const fmtDate = (at: number | string | Date, opts?: Intl.DateTimeFormatOptions) =>
+  new Date(at).toLocaleDateString("fr-FR", { timeZone: "Europe/Paris", ...opts });
 
 type Day = { day: number; comments: number; dms: number };
 
@@ -78,10 +82,10 @@ export function AreaChart({ days }: { days: Day[] }) {
   const ticks = [0, Math.round(max / 2), max];
   const comments = days.map((d) => d.comments);
   const dms = days.map((d) => d.dms);
-  const label = (d: Day) => new Date(d.day).toLocaleDateString(undefined, { day: "2-digit", month: "short" });
+  const label = (d: Day) => fmtDate(d.day, { day: "2-digit", month: "short" });
 
   return (
-    <svg className="chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={days.map((d) => `${label(d)}: ${d.comments} comments, ${d.dms} DMs`).join("; ")}>
+    <svg className="chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={days.map((d) => `${label(d)} : ${d.comments} commentaires, ${d.dms} DM`).join("; ")}>
       <defs>
         <linearGradient id="gA" x1="0" x2="0" y1="0" y2="1">
           <stop offset="0" stopColor="var(--accent)" stopOpacity="0.22" />
@@ -106,7 +110,7 @@ export function AreaChart({ days }: { days: Day[] }) {
       <path d={curve(dms)} fill="none" stroke="var(--accent)" strokeWidth="2.5" />
       {days.map((d, i) => (
         <g key={d.day} className="hit">
-          <title>{`${label(d)}: ${d.comments} comments · ${d.dms} DMs sent`}</title>
+          <title>{`${label(d)} : ${d.comments} commentaires · ${d.dms} DM envoyés`}</title>
           <rect x={x(i) - 20} y={T} width={40} height={H - T - B} fill="transparent" />
           <line className="guide" x1={x(i)} x2={x(i)} y1={T} y2={H - B} stroke="transparent" strokeDasharray="3 4" />
           <circle className="point" cx={x(i)} cy={y(d.dms)} r={5} fill="var(--bg)" stroke="var(--accent)" strokeWidth="2.5" />

@@ -15,9 +15,9 @@ export default async function DashboardLayout({ children }: { children: React.Re
     return (
       <main className="center">
         <div className="panel narrow">
-          <h1>Connect Instagram</h1>
-          <p className="muted">Reads the account behind IG_ACCESS_TOKEN and subscribes it to webhooks.</p>
-          <ConnectButton label="Connect Instagram" />
+          <h1>Connecter Instagram</h1>
+          <p className="muted">Lit le compte associé à IG_ACCESS_TOKEN et l’abonne aux webhooks.</p>
+          <ConnectButton label="Connecter Instagram" />
         </div>
       </main>
     );
@@ -38,14 +38,14 @@ export default async function DashboardLayout({ children }: { children: React.Re
           <a href={`https://instagram.com/${account.username}`} target="_blank" rel="noreferrer">
             <strong>@{account.username}</strong>
           </a>
-          <span className="badge good">Connected</span>
-          <ConnectButton label="Reconnect" subtle />
+          <span className="badge good">Connecté</span>
+          <ConnectButton label="Reconnecter" subtle />
         </div>
         <div className="side-links">
           <form action={logout}>
             <button className="nav">
               <Icon name="logout" />
-              Log out
+              Se déconnecter
             </button>
           </form>
         </div>

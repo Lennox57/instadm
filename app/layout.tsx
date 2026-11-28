@@ -6,12 +6,12 @@ const font = Plus_Jakarta_Sans({ subsets: ["latin"], display: "swap" });
 
 export const metadata: Metadata = {
   title: "InstaAutoDM",
-  description: "Auto-DM promised links to Instagram commenters",
+  description: "Envoie automatiquement en DM les liens promis aux personnes qui commentent sur Instagram",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={font.className}>
+    <html lang="fr" className={font.className}>
       <body>{children}</body>
     </html>
   );
