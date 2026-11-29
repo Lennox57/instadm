@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { change, cleanVariants, daily, firstDm, matchesKeyword, migrateRule, pickVariant, summarize, readSigned, signValue, variantId, variantStats, verifySignature } from "../lib/util.ts";
+import { change, freshCount, cleanVariants, daily, firstDmText, isRuleKey, pickGlobalRule, matchesKeyword, migrateRule, pickVariant, summarize, readSigned, signValue, variantId, variantStats, verifySignature } from "../lib/util.ts";
 
 test("keywords", () => {
   assert.ok(matchesKeyword("anything", ""));
@@ -39,11 +39,48 @@ test("signed session", () => {
   assert.equal(readSigned(undefined, "secret"), null);
 });
 
-test("first DM", () => {
-  const rule = { linkMessage: "https://x.dev", followGate: false };
-  assert.deepEqual(firstDm(rule, "Hey {username}!", "sam"), { text: "Hey sam!\n\nhttps://x.dev", withButton: false });
-  assert.deepEqual(firstDm({ ...rule, followGate: true }, "Hey {username}!", "sam"), { text: "Hey sam!", withButton: true });
-  assert.equal(firstDm(rule, "", "sam").text, "https://x.dev");
+test("first DM is the greeting only, never the link", () => {
+  assert.equal(firstDmText(" Hey {username}! ", "sam"), "Hey sam!");
+  assert.equal(firstDmText("x".repeat(1200), "sam").length, 1000);
+});
+
+test("rule keys", () => {
+  assert.ok(isRuleKey("18091636220500926"));
+  assert.ok(isRuleKey("g1a2b3c4d"));
+  assert.ok(!isRuleKey("g12"));
+  assert.ok(!isRuleKey("events:1"));
+  assert.ok(!isRuleKey(""));
+});
+
+test("global rules: scope, date, priority", () => {
+  const created = Date.parse("2026-11-29T10:00:00Z");
+  const rule = (over: object) => ({ enabled: true, keywords: "", scope: "future" as const, createdAt: created, ...over });
+  const reel = (iso: string, media_type = "VIDEO") => ({ timestamp: iso.replace("Z", "+0000"), media_type });
+  const after = reel("2026-11-29T11:00:00Z");
+  const before = reel("2026-11-28T11:00:00Z");
+
+  // "future" only covers reels published at or after the rule's creation; "all" covers every reel.
+  assert.equal(pickGlobalRule([["gaaaaaaaa", rule({})]], after, "hi")?.[0], "gaaaaaaaa");
+  assert.equal(pickGlobalRule([["gaaaaaaaa", rule({})]], before, "hi"), null);
+  assert.equal(pickGlobalRule([["gaaaaaaaa", rule({ scope: "all" })]], before, "hi")?.[0], "gaaaaaaaa");
+  // Only reels (videos): photos and carousels are left alone. Specific-reel rules are never candidates.
+  assert.equal(pickGlobalRule([["gaaaaaaaa", rule({ scope: "all" })]], reel("2026-11-29T11:00:00Z", "IMAGE"), "hi"), null);
+  assert.equal(pickGlobalRule([["123", rule({ scope: "reel" })]], after, "hi"), null);
+
+  // Several global rules: the first (oldest) whose keyword matches wins, whatever the order in Redis.
+  const rules: [string, ReturnType<typeof rule>][] = [
+    ["gcccccccc", rule({ keywords: "prix", createdAt: created + 2 })],
+    ["gbbbbbbbb", rule({ keywords: "montre", createdAt: created + 1 })],
+    ["gaaaaaaaa", rule({ keywords: "lien" })],
+  ];
+  assert.equal(pickGlobalRule(rules, after, "le PRIX stp")?.[0], "gcccccccc");
+  assert.equal(pickGlobalRule(rules, after, "montre et prix")?.[0], "gbbbbbbbb");
+  // No keyword matches: the oldest active rule records the comment as "no keyword".
+  assert.equal(pickGlobalRule(rules, after, "bravo")?.[0], "gaaaaaaaa");
+  // Paused rules never win a match; with only paused rules the oldest one records "paused".
+  const paused: [string, ReturnType<typeof rule>][] = [["gaaaaaaaa", rule({ keywords: "lien", enabled: false })], ["gbbbbbbbb", rule({ keywords: "", createdAt: created + 1 })]];
+  assert.equal(pickGlobalRule(paused, after, "lien")?.[0], "gbbbbbbbb");
+  assert.equal(pickGlobalRule([["gaaaaaaaa", rule({ enabled: false })]], after, "lien")?.[0], "gaaaaaaaa");
 });
 
 test("summarize", () => {
@@ -119,4 +156,11 @@ test("variantStats", () => {
   assert.deepEqual(s.rows.map((r) => [r.text, r.sent, r.share, r.linked]), [["Hello", 2, 50, 1], ["Hi", 1, 25, 0]]);
   assert.equal(s.other, 1);
   assert.equal(s.total, 4);
+});
+
+test("freshCount keeps the newest-first prefix at or after the cutoff", () => {
+  assert.equal(freshCount([], 100), 0);
+  assert.equal(freshCount([{ at: 300 }, { at: 200 }, { at: 100 }, { at: 50 }], 100), 3);
+  assert.equal(freshCount([{ at: 300 }, { at: 200 }], 100), 2);
+  assert.equal(freshCount([{ at: 99 }, { at: 300 }], 100), 0); // stops at the first older event
 });

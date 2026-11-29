@@ -1,6 +1,6 @@
 import { after } from "next/server";
 import { getMedia, listVideos, type Media } from "./ig";
-import { getAccount, getVideoCache, setVideoCache } from "./store";
+import { getAccount, getMediaInfo, getVideoCache, setMediaInfo, setVideoCache, type MediaInfo } from "./store";
 
 // Listing every post takes one sequential Meta call per 50 posts (often 10+ seconds), so the list lives in Redis.
 // Fresh for 10 minutes; after that it is still served but refreshed in the background. The reel picker refetches
@@ -44,4 +44,20 @@ export async function mediaByIds(ids: string[], fetchMissing = false): Promise<M
   const missing = cache && !fetchMissing ? [] : ids.filter((id) => !out.has(id));
   for (const m of await Promise.all(missing.map(getMedia))) if (m) out.set(m.id, m);
   return out;
+}
+
+/**
+ * Publication date and type of a commented media (global rules). From the cached reel list when it is there,
+ * else Redis, else one Meta call whose answer is kept 30 days. Null if Meta can't find it.
+ */
+export async function mediaInfo(id: string): Promise<MediaInfo | null> {
+  const fromList = (await getVideoCache())?.videos.find((v) => v.id === id);
+  if (fromList) return { timestamp: fromList.timestamp, media_type: fromList.media_type };
+  const stored = await getMediaInfo(id);
+  if (stored) return stored;
+  const m = await getMedia(id);
+  if (!m) return null;
+  const info = { timestamp: m.timestamp, media_type: m.media_type };
+  await setMediaInfo(id, info).catch((e) => console.warn("Media info cache write failed:", e));
+  return info;
 }

@@ -4,15 +4,20 @@ import { loadAutomation } from "../../../data";
 import { DeleteButton, PauseButton } from "../../../Forms";
 import { Icon } from "../../../icons";
 import { RuleForm } from "../../../RuleForm";
-import { Avatar, Stat, StatusBadge, Thumb, ago, fmtDate } from "../../../ui";
+import { Avatar, ScopeBadge, Stat, StatusBadge, Thumb, ago, fmtDate } from "../../../ui";
 import { DEFAULT_RULE } from "@/lib/store";
-import { variantStats, type DmEvent } from "@/lib/util";
+import { isGlobalKey, isRuleKey, variantStats, type DmEvent } from "@/lib/util";
 
+// The [mediaId] segment is a rule key: a reel's media id (its own rule, or a new one from the picker) or a global
+// rule's "g…" key. New global rules are created from /automations/new.
 export default async function AutomationPage({ params }: PageProps<"/automations/[mediaId]">) {
-  const { mediaId } = await params;
-  if (!/^\d+$/.test(mediaId)) notFound();
+  const { mediaId: key } = await params;
+  if (!isRuleKey(key)) notFound();
+  const global = isGlobalKey(key);
 
-  const { account, rule, events, stats, media } = await loadAutomation(mediaId);
+  const { account, rule, events, stats, media } = await loadAutomation(key);
+  if (global && !rule) notFound();
+  const mediaId = global ? undefined : key;
   const existing = rule ? { rule } : undefined;
   const people = stats?.rows.length ?? 0;
 
@@ -20,12 +25,17 @@ export default async function AutomationPage({ params }: PageProps<"/automations
     <>
       <header className="page-head">
         <div className="video-cell">
-          <Thumb media={media} size={60} />
+          {!global && <Thumb media={media} size={60} />}
           <div>
             <div className="crumbs">
               <Link href="/automations">Règles</Link> / {existing ? "Modifier" : "Nouvelle"}
             </div>
-            <h1>{media ? `Reel du ${fmtDate(media.timestamp)}` : `Reel ${mediaId}`}</h1>
+            <h1>
+              {global
+                ? rule?.scope === "future" ? "Tous mes futurs reels" : "Tous mes reels"
+                : media ? `Reel du ${fmtDate(media.timestamp)}` : `Reel ${key}`}
+            </h1>
+            {rule && <ScopeBadge rule={rule} />}
             {media && (
               <a href={media.permalink} target="_blank" rel="noreferrer" className="item-sub">
                 Voir sur Instagram <Icon name="external" size={12} />
@@ -36,8 +46,8 @@ export default async function AutomationPage({ params }: PageProps<"/automations
         {existing && (
           <div className="actions">
             <span className={`badge ${existing.rule.enabled ? "good" : "muted"}`}>{existing.rule.enabled ? "Active" : "En pause"}</span>
-            <PauseButton mediaId={mediaId} enabled={existing.rule.enabled} />
-            <DeleteButton mediaId={mediaId} />
+            <PauseButton mediaId={key} enabled={existing.rule.enabled} />
+            <DeleteButton mediaId={key} />
           </div>
         )}
       </header>
@@ -55,7 +65,7 @@ export default async function AutomationPage({ params }: PageProps<"/automations
         <div className="panel-head">
           <h2>{existing ? "Réglages" : "Configurer le DM"}</h2>
         </div>
-        <RuleForm mediaId={mediaId} rule={rule ?? DEFAULT_RULE} username={account.username} />
+        <RuleForm ruleKey={rule ? key : undefined} mediaId={mediaId} rule={rule ?? { ...DEFAULT_RULE, scope: "reel" }} username={account.username} />
       </section>
 
       {rule && <VariantStats dmMessages={rule.dmMessages} publicReplies={rule.publicReplies} events={events} />}
@@ -65,14 +75,14 @@ export default async function AutomationPage({ params }: PageProps<"/automations
           <div className="panel-head">
             <h2>Commentateurs</h2>
             {people > 0 && (
-              <a href={`/api/export/${mediaId}`} className="button ghost small" download>
+              <a href={`/api/export/${key}`} className="button ghost small" download>
                 <Icon name="download" size={15} />
                 Exporter en CSV
               </a>
             )}
           </div>
           {!stats || people === 0 ? (
-            <p className="muted">Aucun commentaire pour l’instant. Chaque nouveau commentaire sur ce reel apparaîtra ici avec ce que le bot a envoyé.</p>
+            <p className="muted">Aucun commentaire pour l’instant. Chaque nouveau commentaire {global ? "couvert par cette règle" : "sur ce reel"} apparaîtra ici avec ce que le bot a envoyé.</p>
           ) : (
             <div className="table-wrap">
               <table>

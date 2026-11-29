@@ -55,11 +55,10 @@ Built on the official **Meta Instagram Graph API** (webhooks plus private replie
 ## Features
 
 **Automations**
-- **One automation per reel.** Pick a reel from a grid of your videos, then set up the DM.
+- **Rules for one reel, or for all of them.** A rule covers one reel you pick from a grid, **all your future reels** (every reel published after the rule was created, nothing to reconfigure when you post), or **all your reels**, past and future. A reel's own rule always wins over a global one; between several global rules, the oldest one whose keyword matches wins.
 - **Trigger keywords.** `link, repo, code` matches whole words, case-insensitive. Leave it empty to reply to every comment.
-- **Two delivery modes:**
-  - **Link in first DM:** the commenter gets your message and link in a single DM. This is the simplest and most reliable mode.
-  - **Followers only:** the commenter gets a DM with a **Send me the link** button. Tapping it checks whether they follow you. Followers get the link. Everyone else gets a "follow me first" message with an **I followed ✅** button that checks again.
+- **Opt-in before the link:** the first DM only carries your message and an **Envoie-moi le lien 🔗** button. The link goes out in a second DM once they tap it, so nobody who doesn't want it gets it. If Instagram refuses the button, the first DM asks them to reply instead, and any reply gets the link.
+- **Followers only (optional):** tapping the button first checks whether they follow you. Followers get the link. Everyone else gets a "follow me first" message with an **I followed ✅** button that checks again.
 - **Public reply under the comment** ("Sent you a DM 📩"), so people know to look in their inbox or Message requests. Write several and one is picked at random, so replies don't all look identical.
 - **Pause / Resume / Delete** from the list, without editing anything.
 - **Live DM preview**, a phone-style mock-up of exactly what commenters will receive, updated as you type.
@@ -86,18 +85,21 @@ Someone comments on your reel
         ▼
 Meta sends a "comments" webhook  ──►  /api/webhook (signature verified)
         │
-        ├─ reel not automated / own comment / duplicate  →  ignored
-        ├─ automation paused / keyword doesn't match       →  recorded, no DM
+        ├─ rule = the reel's own rule, else a "future reels" / "all reels" rule
+        ├─ no rule / own comment / duplicate          →  ignored
+        ├─ rule paused / keyword doesn't match        →  recorded, no DM
         │
-        ├─ "Link in first DM"  →  private reply with your message + link
-        │
-        └─ "Followers only"    →  private reply with a "Send me the link" button
-                                      │  (commenter taps it → "messages" webhook)
-                                      ▼
-                               follows you? ── yes ─►  DM with the link
-                                      │
-                                      no ─►  "Follow me first" + "I followed ✅" button
-                                             (tap again → checked again)
+        └─ private reply: your message + "Envoie-moi le lien 🔗" button (no link yet)
+                │  no tap → nothing else is sent
+                │  tap (or any reply) → "messages" webhook
+                ▼
+          followers only? ── no ──────────────────►  DM with the link
+                │ yes
+                ▼
+          follows you? ── yes ─►  DM with the link
+                │
+                no ─►  "Follow me first" + "I followed ✅" button
+                       (tap again → checked again)
 
 After the first DM: optional public reply under the comment ("Sent you a DM 📩")
 Every step is recorded in Redis and shown on the dashboard.
@@ -240,7 +242,7 @@ To confirm it never expires (optional): paste it into the Access Token Debugger.
 3. **Test it** from a second Instagram account: comment the keyword on that reel.
    - The DM arrives in their **Message requests** if they don't follow you; that's normal Instagram behaviour.
    - The commenter appears on the reel's page in the dashboard within a few seconds.
-   - You can watch the server logs in Vercel → **Logs**. Look for `Link sent directly`, `Private reply with button sent`, `Event: quick reply`, `Sent link message` and `Public reply posted`.
+   - You can watch the server logs in Vercel → **Logs**. Look for `Private reply with button sent`, `Event: quick reply`, `Opt-in for rule`, `Sent link message` and `Public reply posted`.
 
 ---
 
@@ -300,6 +302,7 @@ lib/
   util.ts                     Pure helpers: keywords, signatures, analytics (unit-tested)
   session.ts                  Signed session cookie
 tests/util.test.ts            Unit tests (node --test)
+tests/bot.test.ts             Webhook flows with Meta and Redis mocked
 ```
 
 **What's stored in Redis:**
@@ -307,9 +310,10 @@ tests/util.test.ts            Unit tests (node --test)
 | Key | Contents |
 |---|---|
 | `account` | Your Instagram account ID and username |
-| `rules` | One automation per reel |
-| `events:<reelId>` | The last 1,000 comments/DMs for that reel (for analytics) |
-| `pending:<user>` | Which reel a commenter is waiting on (expires in 7 days) |
+| `rules` | One rule per key: a reel's media ID, or `g<hex>` for a "future reels" / "all reels" rule |
+| `events:<rule key>` | The last 1,000 comments/DMs for that rule (for analytics), at most 30 days old |
+| `pending:<user>` | Which rule a commenter is waiting on (expires in 7 days) |
+| `media_info:<id>` | Publication date and type of a commented media, for "future reels" rules (expires in 30 days) |
 | `seen:<id>` | De-duplication of webhook deliveries (expires in 7 days) |
 
 ---
@@ -347,7 +351,7 @@ tests/util.test.ts            Unit tests (node --test)
 - **Webhooks are verified** with an HMAC-SHA256 signature of the raw body, using your app secret. Unsigned or forged requests get `401`.
 - **Dashboard access:** one password, compared in constant time, and a signed, HTTP-only, secure cookie valid for 30 days.
 - **If a token leaks:** generate a new Page token (step 6), update `IG_ACCESS_TOKEN`, redeploy, and change your Facebook password to invalidate the old one. To rotate `SESSION_SECRET` or `DASHBOARD_PASSWORD`, just change them and redeploy.
-- **Commenter data:** the app stores commenters' usernames, comment text and statuses (last 1,000 per reel) to show you analytics. Deleting an automation deletes its data. If you run this for other people, publish a privacy policy.
+- **Commenter data:** the app stores commenters' usernames, comment text and statuses (last 1,000 per reel) to show you analytics. A daily Vercel cron (`/api/cron/purge-events`) deletes events older than 30 days; it needs `CRON_SECRET` set in Vercel. Deleting an automation deletes its data. If you run this for other people, publish a privacy policy.
 
 ---
 

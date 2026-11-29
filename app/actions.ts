@@ -1,11 +1,11 @@
 "use server";
 
-import { timingSafeEqual, createHash } from "node:crypto";
+import { timingSafeEqual, createHash, randomBytes } from "node:crypto";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { getInstagramAccount, resetPageToken, subscribeWebhooks } from "@/lib/ig";
 import { clearSession, isLoggedIn, setSession } from "@/lib/session";
-import { cleanVariants } from "@/lib/util";
+import { RULE_SCOPES, cleanVariants, isGlobalKey, isRuleKey, type RuleScope } from "@/lib/util";
 import { clearVideoCache, deleteRule, getRule, setAccount, setRule } from "@/lib/store";
 
 // Instagram rejects DM text over 1000 characters.
@@ -39,11 +39,30 @@ export async function connect(): Promise<FormState> {
   return { ok: true, at: Date.now() };
 }
 
+/**
+ * Creates or updates a rule. `scope` = "reel" saves it under the reel's media id (as before); "future" / "all" save
+ * a global rule under its "g<hex>" key, created here on first save. A rule keeps its kind: a one-reel rule can't
+ * become global or the reverse (the form disables those options), but a global rule can switch future <-> all.
+ */
 export async function saveRule(_prev: FormState, f: FormData): Promise<FormState> {
   if (!(await isLoggedIn())) return { error: "Session expirée, reconnecte-toi" };
 
-  const mediaId = text(f, "mediaId", 64);
-  if (!/^\d+$/.test(mediaId)) return { error: "Vidéo invalide" };
+  const scope = text(f, "scope", 10) as RuleScope;
+  if (!RULE_SCOPES.includes(scope)) return { error: "Choisis à quels reels la règle s’applique" };
+  const existingKey = text(f, "ruleKey", 64);
+  if (existingKey && !isRuleKey(existingKey)) return { error: "Règle invalide" };
+
+  let key: string;
+  if (scope === "reel") {
+    key = text(f, "mediaId", 64);
+    if (!/^\d+$/.test(key)) return { error: "Choisis un reel" };
+    if (existingKey && existingKey !== key) return { error: "Une règle globale ne peut pas devenir une règle de reel" };
+  } else {
+    if (existingKey && !isGlobalKey(existingKey)) return { error: "Une règle de reel ne peut pas devenir globale : crée une nouvelle règle" };
+    key = existingKey || `g${randomBytes(6).toString("hex")}`;
+  }
+  const previous = existingKey ? await getRule(existingKey) : null;
+  if (existingKey && !previous) return { error: "Cette règle n’existe plus" };
 
   const rule = {
     enabled: f.get("enabled") === "on",
@@ -53,13 +72,18 @@ export async function saveRule(_prev: FormState, f: FormData): Promise<FormState
     followGate: f.get("followGate") === "on",
     followText: text(f, "followText"),
     publicReplies: cleanVariants(f.getAll("publicReplies"), 1000),
+    scope,
+    // A "future" rule covers reels published from its creation on; editing it later doesn't move that date.
+    createdAt: previous?.createdAt ?? Date.now(),
   };
   if (rule.enabled && (!rule.dmMessages.length || !rule.linkMessage)) return { error: "Remplis le premier DM et le message avec le lien" };
   if (rule.enabled && rule.followGate && !rule.followText) return { error: "Remplis le message « abonne-toi d’abord »" };
 
-  await setRule(mediaId, rule);
-  // React resets <form action> fields after submit; re-rendering with the saved rule makes the reset show the new values.
+  await setRule(key, rule);
   revalidatePath("/", "layout");
+  // A new global rule gets its own page; React resets <form action> fields after submit, and re-rendering with the
+  // saved rule makes that reset show the new values.
+  if (!existingKey && scope !== "reel") redirect(`/automations/${key}`);
   return { ok: true, at: Date.now() };
 }
 
@@ -70,18 +94,18 @@ export async function refreshVideoList() {
   revalidatePath("/automations/new");
 }
 
-export async function toggleAutomation(mediaId: string) {
-  if (!(await isLoggedIn()) || !/^\d+$/.test(mediaId)) return;
-  const rule = await getRule(mediaId);
+export async function toggleAutomation(key: string) {
+  if (!(await isLoggedIn()) || !isRuleKey(key)) return;
+  const rule = await getRule(key);
   // An automation without a link can't be switched on; the editor explains what's missing.
   if (!rule || (!rule.enabled && !rule.linkMessage)) return;
-  await setRule(mediaId, { ...rule, enabled: !rule.enabled });
+  await setRule(key, { ...rule, enabled: !rule.enabled });
   revalidatePath("/", "layout");
 }
 
-export async function removeAutomation(mediaId: string) {
-  if (!(await isLoggedIn()) || !/^\d+$/.test(mediaId)) return;
-  await deleteRule(mediaId);
+export async function removeAutomation(key: string) {
+  if (!(await isLoggedIn()) || !isRuleKey(key)) return;
+  await deleteRule(key);
   revalidatePath("/", "layout");
   redirect("/automations");
 }

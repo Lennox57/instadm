@@ -1,0 +1,157 @@
+// End-to-end webhook flows of lib/bot.ts with Meta (lib/ig.ts), Redis (lib/store.ts) and media lookups mocked.
+// Run by `npm test` (needs --experimental-test-module-mocks and the tests/resolve-ts.mjs hook).
+import { test, mock, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+
+type Call = [name: string, ...args: unknown[]];
+const calls: Call[] = [];
+let rules: Record<string, Record<string, unknown>> = {};
+let events: Record<string, { status: string; mediaId?: string }[]> = {};
+let pending: Record<string, string> = {};
+let seen = new Set<string>();
+let media: Record<string, { timestamp: string; media_type: string }> = {};
+let buttonRefused = false;
+
+const record = (name: string) => async (...args: unknown[]) => void calls.push([name, ...args]);
+
+mock.module("../lib/ig.ts", {
+  namedExports: {
+    sendPrivateReply: async (_igId: string, commentId: string, text: string, button: { title: string; payload: string }, fallback: string) => {
+      if (buttonRefused) {
+        calls.push(["privateText", commentId, fallback]);
+        return "text";
+      }
+      calls.push(["privateReply", commentId, text, button]);
+      return "button";
+    },
+    sendDM: async (_igId: string, to: string, text: string, quick?: unknown[]) => void calls.push(["dm", to, text, quick]),
+    replyToComment: record("publicReply"),
+    followsMe: async () => true,
+  },
+});
+const rule = (over: object = {}) => ({
+  enabled: true,
+  keywords: "TEST-LCL",
+  dmMessages: ["Hello {username}, tu veux le lien ?"],
+  linkMessage: "Voilà : https://lecadranlibre.com",
+  followGate: false,
+  followText: "Abonne-toi",
+  publicReplies: [],
+  ...over,
+});
+mock.module("../lib/store.ts", {
+  namedExports: {
+    getAccount: async () => ({ igId: "17841475529640405", username: "lecadranlibre" }),
+    getRule: async (k: string) => rules[k] ?? null,
+    getRules: async () => rules,
+    logEvent: async (k: string, e: { status: string }) => void (events[k] ??= []).push(e),
+    firstTime: async (id: string) => (seen.has(id) ? false : (seen.add(id), true)),
+    setPending: async (igsid: string, k: string) => void (pending[igsid] = k),
+    getPending: async (igsid: string) => pending[igsid] ?? null,
+    clearPending: async (igsid: string) => void delete pending[igsid],
+  },
+});
+mock.module("../lib/media.ts", { namedExports: { mediaInfo: async (id: string) => media[id] ?? null } });
+
+process.env.IG_ACCESS_TOKEN = "test";
+const { handleWebhook } = await import("../lib/bot.ts");
+
+const comment = (mediaId: string, text: string, id = `c${Math.random()}`, from = "user1") =>
+  handleWebhook({ object: "instagram", entry: [{ id: "17841475529640405", changes: [{ field: "comments", value: { id, text, from: { id: from, username: "amy" }, media: { id: mediaId } } }] }] });
+const tap = (payload: string, from = "user1") =>
+  handleWebhook({ object: "instagram", entry: [{ id: "17841475529640405", messaging: [{ sender: { id: from }, message: { mid: `m${Math.random()}`, text: "Envoie-moi le lien 🔗", quick_reply: { payload } } }] }] });
+
+const RULE_CREATED = Date.parse("2026-11-29T10:00:00Z");
+beforeEach(() => {
+  calls.length = 0;
+  rules = {};
+  events = {};
+  pending = {};
+  seen = new Set();
+  media = {};
+  buttonRefused = false;
+});
+
+test("comment -> greeting + opt-in button only; no tap -> no second DM", async () => {
+  rules["111"] = rule();
+  await comment("111", "TEST-LCL");
+  assert.equal(calls.length, 1);
+  const [name, , text, button] = calls[0] as [string, string, string, { title: string; payload: string }];
+  assert.equal(name, "privateReply");
+  assert.equal(text, "Hello amy, tu veux le lien ?");
+  assert.ok(!text.includes("https://"), "the link must not be in the first DM");
+  assert.deepEqual(button, { content_type: "text", title: "Envoie-moi le lien 🔗", payload: "GET:111" });
+  assert.deepEqual(events["111"].map((e) => e.status), ["button_sent"]);
+  assert.equal(pending.user1, "111");
+});
+
+test("tap -> link in a second DM", async () => {
+  rules["111"] = rule();
+  await comment("111", "TEST-LCL");
+  await tap("GET:111");
+  assert.deepEqual(calls[1], ["dm", "user1", "Voilà : https://lecadranlibre.com", undefined]);
+  assert.deepEqual(events["111"].map((e) => e.status), ["button_sent", "link_sent"]);
+  assert.equal(pending.user1, undefined);
+});
+
+test("button refused by Instagram -> text asking for a reply; a reply then gets the link", async () => {
+  rules["111"] = rule();
+  buttonRefused = true;
+  await comment("111", "TEST-LCL");
+  assert.equal(calls[0][0], "privateText");
+  assert.match(calls[0][2] as string, /Réponds à ce message/);
+  assert.ok(!(calls[0][2] as string).includes("https://"));
+  await handleWebhook({ object: "instagram", entry: [{ id: "x", messaging: [{ sender: { id: "user1" }, message: { mid: "m-reply", text: "ok" } }] }] });
+  assert.deepEqual(calls[1], ["dm", "user1", "Voilà : https://lecadranlibre.com", undefined]);
+});
+
+test("no keyword -> recorded, no DM", async () => {
+  rules["111"] = rule();
+  await comment("111", "bravo");
+  assert.equal(calls.length, 0);
+  assert.deepEqual(events["111"].map((e) => e.status), ["no_match"]);
+});
+
+test("future-reels rule covers a new reel, not an older one", async () => {
+  rules.gaaaaaaaa = rule({ scope: "future", createdAt: RULE_CREATED });
+  media.new1 = { timestamp: "2026-11-30T09:00:00+0000", media_type: "VIDEO" };
+  media.old1 = { timestamp: "2026-11-01T09:00:00+0000", media_type: "VIDEO" };
+  await comment("new1", "TEST-LCL");
+  assert.equal(calls[0][0], "privateReply");
+  assert.equal((calls[0][3] as { payload: string }).payload, "GET:gaaaaaaaa");
+  assert.deepEqual(events.gaaaaaaaa.map((e) => [e.status, e.mediaId]), [["button_sent", "new1"]]);
+  await tap("GET:gaaaaaaaa");
+  assert.equal(calls[1][2], "Voilà : https://lecadranlibre.com");
+
+  calls.length = 0;
+  await comment("old1", "TEST-LCL", undefined, "user2");
+  assert.equal(calls.length, 0, "a reel older than the rule is not covered");
+});
+
+test("all-reels rule covers an old reel; a reel's own rule wins over it", async () => {
+  rules.gaaaaaaaa = rule({ scope: "all", createdAt: RULE_CREATED, linkMessage: "global" });
+  rules["111"] = rule({ keywords: "AUTRE", linkMessage: "specific" });
+  media.old1 = { timestamp: "2026-11-01T09:00:00+0000", media_type: "VIDEO" };
+  await comment("old1", "TEST-LCL");
+  assert.equal((calls[0][3] as { payload: string }).payload, "GET:gaaaaaaaa");
+
+  calls.length = 0;
+  await comment("111", "TEST-LCL", undefined, "user2"); // matches the global rule's keyword, not the reel's own
+  assert.equal(calls.length, 0);
+  assert.deepEqual(events["111"].map((e) => e.status), ["no_match"]);
+  assert.equal(events.gaaaaaaaa.length, 1);
+});
+
+test("several global rules: first keyword match wins", async () => {
+  rules.gaaaaaaaa = rule({ scope: "all", createdAt: RULE_CREATED, keywords: "MONTRE" });
+  rules.gbbbbbbbb = rule({ scope: "all", createdAt: RULE_CREATED + 1, keywords: "PRIX" });
+  media.r1 = { timestamp: "2026-11-30T09:00:00+0000", media_type: "VIDEO" };
+  await comment("r1", "le prix ?");
+  assert.equal((calls[0][3] as { payload: string }).payload, "GET:gbbbbbbbb");
+});
+
+test("unknown or forged button payload is ignored", async () => {
+  await tap("GET:events:111");
+  await tap("GET:999");
+  assert.equal(calls.length, 0);
+});

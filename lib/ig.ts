@@ -130,16 +130,18 @@ export const sendDM = (igId: string, igsid: string, text: string, quickReplies?:
 export const replyToComment = (commentId: string, message: string) =>
   call(`/${commentId}/replies?message=${encodeURIComponent(message)}`, { method: "POST" });
 
-export const sendPrivateText = (igId: string, commentId: string, text: string) =>
-  sendMessage(igId, { comment_id: commentId }, text);
-
-/** The one allowed DM in reply to a comment. Meta documents text only, so try with a button and fall back to plain text. */
-export async function sendPrivateReply(igId: string, commentId: string, text: string, button: QuickReply) {
+/**
+ * The one allowed DM in reply to a comment, with the opt-in button. Meta documents text only for private replies,
+ * so if the button is refused we retry with `fallbackText` (which asks them to reply instead: any reply counts).
+ */
+export async function sendPrivateReply(igId: string, commentId: string, text: string, button: QuickReply, fallbackText: string) {
   try {
     await sendMessage(igId, { comment_id: commentId }, text, [button]);
+    return "button" as const;
   } catch (e) {
     console.warn("Private reply with button failed, retrying as text:", e);
-    await sendMessage(igId, { comment_id: commentId }, text);
+    await sendMessage(igId, { comment_id: commentId }, fallbackText);
+    return "text" as const;
   }
 }
 

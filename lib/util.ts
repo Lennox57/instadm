@@ -37,17 +37,51 @@ export function matchesKeyword(text: string, keywords: string) {
 }
 
 /**
- * The one DM Instagram lets us send in reply to a comment.
- * Without the follow gate it carries the link itself, so no reply/webhook round-trip is needed.
+ * The one DM Instagram lets us send in reply to a comment: the greeting only. The link always waits for the
+ * commenter to tap the opt-in button (or reply), so nobody gets a link they did not ask for twice.
  */
-export function firstDm(
-  rule: { linkMessage: string; followGate: boolean },
-  dmMessage: string,
-  username: string,
-) {
-  const greeting = dmMessage.replaceAll("{username}", username).trim();
-  if (rule.followGate) return { text: greeting, withButton: true };
-  return { text: [greeting, rule.linkMessage.trim()].filter(Boolean).join("\n\n").slice(0, 1000), withButton: false };
+export const firstDmText = (dmMessage: string, username: string) => dmMessage.replaceAll("{username}", username).trim().slice(0, 1000);
+
+// ─── Rule scope ──────────────────────────────────────────────────────────
+// A rule covers one reel (key = the media id, as before), or every reel published after the rule was created
+// ("future"), or every reel ("all"). Global rules live in the same Redis hash under a "g" + hex key.
+
+export type RuleScope = "reel" | "future" | "all";
+export const RULE_SCOPES: RuleScope[] = ["reel", "future", "all"];
+/** Rules saved before scopes existed have none: they cover one reel. */
+export const ruleScope = (r: { scope?: RuleScope }): RuleScope => r.scope ?? "reel";
+/** A media id, or a global rule key. Anything else coming from a URL, a form or a button payload is refused. */
+export const isRuleKey = (k: string) => /^\d+$/.test(k) || /^g[0-9a-f]{8,32}$/.test(k);
+export const isGlobalKey = (k: string) => k.startsWith("g");
+
+type GlobalCandidate = { scope?: RuleScope; createdAt?: number; enabled: boolean; keywords: string };
+
+/**
+ * Which global rule handles a comment on a reel that has no rule of its own. Applicable = the media is a video and,
+ * for "future" rules, was published at or after the rule's creation. Among them (oldest rule first) the first active
+ * one whose keywords match wins. If none matches, the oldest active applicable rule is returned (or the oldest
+ * paused one) so the comment is still recorded there as "no keyword" / "paused". Null = no global rule applies.
+ */
+export function pickGlobalRule<R extends GlobalCandidate>(
+  rules: [key: string, rule: R][],
+  media: { timestamp: string; media_type: string },
+  text: string,
+): [key: string, rule: R] | null {
+  if (media.media_type !== "VIDEO") return null;
+  const published = Date.parse(media.timestamp);
+  const applicable = rules
+    .filter(([, r]) => {
+      const scope = ruleScope(r);
+      if (scope === "all") return true;
+      return scope === "future" && Number.isFinite(published) && published >= (r.createdAt ?? Infinity);
+    })
+    .sort((a, b) => (a[1].createdAt ?? 0) - (b[1].createdAt ?? 0) || a[0].localeCompare(b[0]));
+  return (
+    applicable.find(([, r]) => r.enabled && matchesKeyword(text, r.keywords)) ??
+    applicable.find(([, r]) => r.enabled) ??
+    applicable[0] ??
+    null
+  );
 }
 
 /** What happened to one commenter on one automated video. Comment events carry `text`. */
@@ -56,6 +90,7 @@ export type DmStatus = "paused" | "no_match" | "failed" | "button_sent" | "follo
 export type DmEvent = {
   at: number;
   igsid: string;
+  mediaId?: string; // the reel commented on; set on comment events, useful for global rules that cover several reels
   username?: string;
   text?: string;
   status: DmStatus;
@@ -89,6 +124,20 @@ export function summarize(events: DmEvent[]) {
 }
 
 const DAY = 86_400_000;
+
+/** Events are kept at most this long (privacy policy: 30 days). The daily purge cuts at 29 days so nothing outlives 30. */
+export const EVENT_RETENTION_DAYS = 30;
+export const EVENT_PURGE_AFTER_MS = (EVENT_RETENTION_DAYS - 1) * DAY;
+
+/**
+ * Events are stored newest first (LPUSH), so the ones to keep are a prefix: how many leading events are at or after
+ * `cutoff`. Stops at the first older one.
+ */
+export function freshCount(events: { at: number }[], cutoff: number) {
+  let n = 0;
+  while (n < events.length && events[n].at >= cutoff) n++;
+  return n;
+}
 
 /**
  * Comments and DMs per day for the last `days` days, oldest first.

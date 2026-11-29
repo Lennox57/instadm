@@ -1,13 +1,40 @@
 "use client";
 
+import Link from "next/link";
 import { useActionState, useState } from "react";
 import { saveRule, type FormState } from "./actions";
 import { SubmitButton, Toast } from "./Forms";
+import { Thumb, fmtDate } from "./ui";
 import { VariantList } from "./VariantList";
+import type { Media } from "@/lib/ig";
 import type { Rule } from "@/lib/store";
+import { ruleScope, type RuleScope } from "@/lib/util";
 
-export function RuleForm({ mediaId, rule, username }: { mediaId: string; rule: Rule; username: string }) {
+/**
+ * Create or edit a rule. `ruleKey` = the rule being edited (none = new). `mediaId` = the reel of a one-reel rule.
+ * A new rule without a reel shows the scope choice with "Tous mes futurs reels" preselected; picking "Un reel
+ * spécifique" swaps the form for the reel picker (`videos`).
+ */
+export function RuleForm({
+  ruleKey,
+  mediaId,
+  rule,
+  username,
+  videos,
+  automated,
+}: {
+  ruleKey?: string;
+  mediaId?: string;
+  rule: Rule;
+  username: string;
+  videos?: Media[];
+  automated?: string[];
+}) {
   const [state, action, pending] = useActionState<FormState, FormData>(saveRule, {});
+  const [scope, setScope] = useState<RuleScope>(ruleScope(rule));
+  // A rule keeps its kind once saved (one reel vs global); a reel opened from the picker is a one-reel rule.
+  const lockedTo = ruleKey ? (ruleScope(rule) === "reel" ? "reel" : "global") : mediaId ? "reel" : null;
+  const disabled = (s: RuleScope) => (lockedTo === "reel" ? s !== "reel" : lockedTo === "global" ? s === "reel" : false);
   // Mirrors the fields the preview shows; inputs stay uncontrolled so React's post-submit reset keeps working.
   const [draft, setDraft] = useState(rule);
   const set = (k: keyof Rule) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
@@ -16,62 +43,97 @@ export function RuleForm({ mediaId, rule, username }: { mediaId: string; rule: R
   return (
     <div className="editor">
       <form action={action} className="rule panel">
-        <input type="hidden" name="mediaId" value={mediaId} />
+        <input type="hidden" name="ruleKey" value={ruleKey ?? ""} />
+        <input type="hidden" name="mediaId" value={mediaId ?? ""} />
 
-        <label className="toggle">
-          <input type="checkbox" name="enabled" defaultChecked={rule.enabled} />
-          Active : envoyer un DM aux personnes qui commentent ce reel
-        </label>
-
-        <label>
-          Mots-clés déclencheurs <span className="hint">Séparés par des virgules. Laisse vide pour répondre à tous les commentaires.</span>
-          <input name="keywords" defaultValue={rule.keywords} onChange={set("keywords")} placeholder="lien, prix, info" />
-        </label>
-
-        <VariantList
-          name="dmMessages"
-          legend="Premier DM"
-          hint={"{username} est remplacé par son pseudo."}
-          values={rule.dmMessages}
-          onChange={(dmMessages) => setDraft((d) => ({ ...d, dmMessages }))}
-        />
-
-        <label>
-          Message avec le lien <span className="hint">Ce que tu as promis dans le reel.</span>
-          <textarea name="linkMessage" rows={3} defaultValue={rule.linkMessage} onChange={set("linkMessage")} placeholder="Et voilà : https://..." />
-        </label>
-
-        <label className="toggle">
-          <input type="checkbox" name="followGate" defaultChecked={rule.followGate} onChange={set("followGate")} />
-          Envoyer le lien aux abonnés uniquement
-        </label>
-
-        {draft.followGate ? (
+        <fieldset className="scope">
+          <legend>La règle s’applique à</legend>
           <label>
-            Message « abonne-toi d’abord » <span className="hint">Envoyé aux non-abonnés avec un bouton « Je suis abonné ✅ ».</span>
-            <textarea name="followText" rows={2} defaultValue={draft.followText} onChange={set("followText")} />
+            <input type="radio" name="scope" value="reel" checked={scope === "reel"} disabled={disabled("reel")} onChange={() => setScope("reel")} />
+            <span>
+              📱 Un reel spécifique
+              <span className="hint">{mediaId ? "Le reel ci-dessus." : lockedTo === "global" ? "Une règle globale reste globale." : "Choisis le reel juste en dessous."}</span>
+            </span>
           </label>
+          <label>
+            <input type="radio" name="scope" value="future" checked={scope === "future"} disabled={disabled("future")} onChange={() => setScope("future")} />
+            <span>
+              🆕 Tous mes futurs reels
+              <span className="hint">
+                {rule.createdAt && ruleKey ? `Reels publiés depuis le ${fmtDate(rule.createdAt)}.` : "Chaque reel que tu publieras à partir de maintenant, sans rien reconfigurer."}
+                {lockedTo === "reel" && " Pour ça, crée une nouvelle règle."}
+              </span>
+            </span>
+          </label>
+          <label>
+            <input type="radio" name="scope" value="all" checked={scope === "all"} disabled={disabled("all")} onChange={() => setScope("all")} />
+            <span>
+              🌐 Tous mes reels (actuels + futurs)
+              <span className="hint">Un reel qui a sa propre règle garde la sienne.</span>
+            </span>
+          </label>
+        </fieldset>
+
+        {scope === "reel" && !mediaId ? (
+          <ReelPicker videos={videos ?? []} automated={automated ?? []} />
         ) : (
-          <input type="hidden" name="followText" value={draft.followText} />
+          <>
+            <label className="toggle">
+              <input type="checkbox" name="enabled" defaultChecked={rule.enabled} />
+              Active : envoyer un DM aux personnes qui commentent {scope === "reel" ? "ce reel" : scope === "future" ? "mes futurs reels" : "mes reels"}
+            </label>
+
+            <label>
+              Mots-clés déclencheurs <span className="hint">Séparés par des virgules. Laisse vide pour répondre à tous les commentaires.</span>
+              <input name="keywords" defaultValue={rule.keywords} onChange={set("keywords")} placeholder="lien, prix, info" />
+            </label>
+
+            <VariantList
+              name="dmMessages"
+              legend="Premier DM"
+              hint={"Envoyé avec le bouton « Envoie-moi le lien 🔗 », sans le lien. {username} est remplacé par son pseudo."}
+              values={rule.dmMessages}
+              onChange={(dmMessages) => setDraft((d) => ({ ...d, dmMessages }))}
+            />
+
+            <label>
+              Message avec le lien <span className="hint">Envoyé dans un 2e DM, seulement quand la personne appuie sur le bouton.</span>
+              <textarea name="linkMessage" rows={3} defaultValue={rule.linkMessage} onChange={set("linkMessage")} placeholder="Et voilà : https://..." />
+            </label>
+
+            <label className="toggle">
+              <input type="checkbox" name="followGate" defaultChecked={rule.followGate} onChange={set("followGate")} />
+              Envoyer le lien aux abonnés uniquement
+            </label>
+
+            {draft.followGate ? (
+              <label>
+                Message « abonne-toi d’abord » <span className="hint">Envoyé aux non-abonnés avec un bouton « Je suis abonné ✅ ».</span>
+                <textarea name="followText" rows={2} defaultValue={draft.followText} onChange={set("followText")} />
+              </label>
+            ) : (
+              <input type="hidden" name="followText" value={draft.followText} />
+            )}
+
+            <VariantList
+              name="publicReplies"
+              legend="Réponse publique sous le commentaire"
+              hint="Publiée après le DM pour que la personne pense à vérifier ses messages. Laisse vide pour désactiver."
+              values={rule.publicReplies}
+              onChange={(publicReplies) => setDraft((d) => ({ ...d, publicReplies }))}
+              rows={1}
+            />
+
+            <div className="row">
+              <SubmitButton label="Enregistrer la règle" busy="Enregistrement…" className="button primary" pending={pending} />
+              {state.error && <span role="alert" className="err">{state.error}</span>}
+              <Toast state={state} message="Règle enregistrée" />
+            </div>
+          </>
         )}
-
-        <VariantList
-          name="publicReplies"
-          legend="Réponse publique sous le commentaire"
-          hint="Publiée après le DM pour que la personne pense à vérifier ses messages. Laisse vide pour désactiver."
-          values={rule.publicReplies}
-          onChange={(publicReplies) => setDraft((d) => ({ ...d, publicReplies }))}
-          rows={1}
-        />
-
-        <div className="row">
-          <SubmitButton label="Enregistrer la règle" busy="Enregistrement…" className="button primary" pending={pending} />
-          {state.error && <span role="alert" className="err">{state.error}</span>}
-          <Toast state={state} message="Règle enregistrée" />
-        </div>
       </form>
 
-      <Preview rule={draft} username={username} />
+      {!(scope === "reel" && !mediaId) && <Preview rule={draft} username={username} />}
     </div>
   );
 }
@@ -100,19 +162,36 @@ function Preview({ rule, username }: { rule: Rule; username: string }) {
       </div>
       <div className="phone-note">@{name} a commenté « {keyword} » sur ton reel</div>
       {publicReply && <div className="phone-note">Tu as répondu publiquement : « {publicReply} »</div>}
-      {rule.followGate ? (
+      <div className="msg them">{greeting || "Ton premier DM apparaît ici"}</div>
+      <span className="quick">Envoie-moi le lien 🔗</span>
+      <div className="phone-note">si la personne appuie sur le bouton</div>
+      <div className="msg me">Envoie-moi le lien 🔗</div>
+      {rule.followGate && (
         <>
-          <div className="msg them">{greeting}</div>
-          <span className="quick">Envoie-moi le lien</span>
-          <div className="msg me">Envoie-moi le lien</div>
           <div className="msg them">{rule.followText}</div>
           <span className="quick">Je suis abonné ✅</span>
           <div className="phone-note">après abonnement et clic</div>
-          <div className="msg them">{link}</div>
         </>
-      ) : (
-        <div className="msg them">{[greeting, link].filter(Boolean).join("\n\n")}</div>
       )}
+      <div className="msg them">{link}</div>
     </aside>
+  );
+}
+
+/** "Un reel spécifique" on a new rule: pick the reel, then its editor opens. */
+function ReelPicker({ videos, automated }: { videos: Media[]; automated: string[] }) {
+  if (!videos.length) return <p className="muted">Aucune vidéo trouvée. Clique sur Actualiser en haut de la page.</p>;
+  return (
+    <div className="picker">
+      {videos.map((v) => (
+        <Link key={v.id} href={`/automations/${v.id}`} className="pick">
+          <Thumb media={v} size={160} />
+          <span className="pick-meta">
+            {fmtDate(v.timestamp)} · {v.comments_count ?? 0} commentaire{(v.comments_count ?? 0) > 1 ? "s" : ""}
+          </span>
+          {automated.includes(v.id) && <span className="badge good pick-badge">A sa règle · Modifier</span>}
+        </Link>
+      ))}
+    </div>
   );
 }

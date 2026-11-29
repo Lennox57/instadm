@@ -1,6 +1,6 @@
 import { Icon, type IconName } from "./icons";
 import type { Media } from "@/lib/ig";
-import type { DmStatus } from "@/lib/util";
+import { ruleScope, type DmStatus, type RuleScope } from "@/lib/util";
 
 const STATUS: Record<DmStatus, [label: string, tone: string]> = {
   link_sent: ["Lien envoyé", "good"],
@@ -14,6 +14,13 @@ const STATUS: Record<DmStatus, [label: string, tone: string]> = {
 export const StatusBadge = ({ status }: { status: DmStatus }) => (
   <span className={`badge ${STATUS[status][1]}`}>{STATUS[status][0]}</span>
 );
+
+const SCOPE: Record<RuleScope, string> = { reel: "📱 Reel", future: "🆕 Futurs reels", all: "🌐 Tous les reels" };
+export const scopeLabel = (r: { scope?: RuleScope }) => SCOPE[ruleScope(r)];
+/** Which reels a rule covers. */
+export const ScopeBadge = ({ rule }: { rule: { scope?: RuleScope } }) => <span className="scope-badge">{scopeLabel(rule)}</span>;
+/** How the link is delivered: always after the opt-in tap, and only to followers if the rule asks. */
+export const deliveryLabel = (r: { followGate: boolean }) => (r.followGate ? "Abonnés uniquement" : "Lien après clic");
 
 /** Stat tile: icon, label, value and a week-over-week change (null = nothing to compare). */
 export const Stat = ({ icon, label, value, delta }: { icon: IconName; label: string; value: string | number; delta?: number | null }) => (

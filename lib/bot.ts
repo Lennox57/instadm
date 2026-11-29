@@ -1,10 +1,14 @@
-import { followsMe, replyToComment, sendDM, sendPrivateReply, sendPrivateText } from "./ig";
-import { clearPending, firstTime, getAccount, getPending, getRule, logEvent, setPending, type Account } from "./store";
-import { firstDm, matchesKeyword, pickVariant, variantId, type DmEvent, type DmStatus } from "./util";
+import { followsMe, replyToComment, sendDM, sendPrivateReply } from "./ig";
+import { mediaInfo } from "./media";
+import { clearPending, firstTime, getAccount, getPending, getRule, getRules, logEvent, setPending, type Account, type Rule } from "./store";
+import { firstDmText, isRuleKey, matchesKeyword, pickGlobalRule, pickVariant, ruleScope, variantId, type DmEvent, type DmStatus } from "./util";
 
-// Quick-reply titles are cut at 20 characters.
-const linkButton = (mediaId: string) => ({ content_type: "text" as const, title: "Envoie-moi le lien", payload: `GET:${mediaId}` });
-const followedButton = (mediaId: string) => ({ content_type: "text" as const, title: "Je suis abonné ✅", payload: `GET:${mediaId}` });
+// Quick-reply titles are cut at 20 characters. Payload = "GET:<rule key>" (the media id for a one-reel rule, so
+// buttons sent before global rules existed still work).
+const linkButton = (key: string) => ({ content_type: "text" as const, title: "Envoie-moi le lien 🔗", payload: `GET:${key}` });
+const followedButton = (key: string) => ({ content_type: "text" as const, title: "Je suis abonné ✅", payload: `GET:${key}` });
+// If Instagram refuses the button on the private reply, the plain-text retry asks for a reply instead.
+const replyHint = "Réponds à ce message pour recevoir le lien 🔗";
 
 type CommentValue = {
   id?: string;
@@ -25,7 +29,24 @@ type WebhookBody = {
   entry?: { id: string; changes?: { field: string; value: CommentValue }[]; messaging?: MessagingEvent[] }[];
 };
 
-/** Step 1: someone comments on a selected video -> one private-reply DM with a "Send me the link" button. */
+/**
+ * The rule for a comment on `mediaId`: the reel's own rule if it has one (it always wins, even paused or without a
+ * keyword match), else the global rule ("future" / "all") picked by pickGlobalRule. Null = not automated.
+ */
+async function findRule(mediaId: string, text: string): Promise<[key: string, rule: Rule] | null> {
+  const own = await getRule(mediaId);
+  if (own) return [mediaId, own];
+  const globals = Object.entries(await getRules()).filter(([, r]) => ruleScope(r) !== "reel");
+  if (!globals.length) return null;
+  const media = await mediaInfo(mediaId);
+  if (!media) {
+    console.warn(`Comment skipped: media ${mediaId} not found on Instagram`);
+    return null;
+  }
+  return pickGlobalRule(globals, media, text);
+}
+
+/** Step 1: someone comments on an automated reel -> one private-reply DM (greeting only) + "Envoie-moi le lien 🔗". */
 async function onComment(account: Account, v: CommentValue) {
   const commentId = v.id ?? v.comment_id; // Meta's examples use either key depending on login type
   const mediaId = v.media?.id;
@@ -33,31 +54,24 @@ async function onComment(account: Account, v: CommentValue) {
   if (!commentId || !mediaId || !from) return console.log("Comment skipped: missing ids");
   if (from === account.igId) return console.log("Comment skipped: your own comment");
 
-  const rule = await getRule(mediaId);
-  if (!rule) return console.log(`Comment skipped: no automation for media ${mediaId}`);
+  const found = await findRule(mediaId, v.text ?? "");
+  if (!found) return console.log(`Comment skipped: no automation for media ${mediaId}`);
+  const [key, rule] = found;
   if (!(await firstTime(`c:${commentId}`))) return console.log("Comment skipped: already handled");
 
   // Every comment on an automated video is recorded, so the dashboard shows who commented and what they got.
   const log = (status: DmStatus, variants?: Pick<DmEvent, "dmVariant" | "replyVariant">) =>
-    logEvent(mediaId, { at: Date.now(), igsid: from, username: v.from?.username, text: v.text ?? "", status, ...variants });
+    logEvent(key, { at: Date.now(), igsid: from, username: v.from?.username, text: v.text ?? "", mediaId, status, ...variants });
   if (!rule.enabled) return log("paused");
   if (!matchesKeyword(v.text ?? "", rule.keywords)) return log("no_match");
 
-  // One variant of each message, picked uniformly at random per comment.
+  // One variant of each message, picked uniformly at random per comment. The link waits for the tap (step 2).
   const dmMessage = pickVariant(rule.dmMessages) ?? "";
-  const dm = firstDm(rule, dmMessage, v.from?.username ?? "toi");
-  let status: DmStatus;
+  const text = firstDmText(dmMessage, v.from?.username ?? "toi");
   try {
-    if (!dm.withButton) {
-      await sendPrivateText(account.igId, commentId, dm.text);
-      status = "link_sent";
-      console.log(`Link sent directly for comment ${commentId}`);
-    } else {
-      await setPending(from, mediaId);
-      await sendPrivateReply(account.igId, commentId, dm.text, linkButton(mediaId));
-      status = "button_sent";
-      console.log(`Private reply with button sent for comment ${commentId}`);
-    }
+    await setPending(from, key);
+    const sent = await sendPrivateReply(account.igId, commentId, text, linkButton(key), [text, replyHint].filter(Boolean).join("\n\n"));
+    console.log(`Private reply ${sent === "button" ? "with button" : "as text (button refused)"} sent for comment ${commentId}, rule ${key}`);
   } catch (err) {
     await log("failed");
     throw err;
@@ -75,10 +89,14 @@ async function onComment(account: Account, v: CommentValue) {
       console.error("Public reply failed (DM was still sent):", err);
     }
   }
-  await log(status, { dmVariant: dmMessage ? variantId(dmMessage) : undefined, replyVariant });
+  await log("button_sent", { dmVariant: dmMessage ? variantId(dmMessage) : undefined, replyVariant });
 }
 
-/** Step 2: they tap a button (or type anything) -> follow check -> link or "follow first". */
+/**
+ * Step 2: they tap "Envoie-moi le lien 🔗" (their explicit opt-in) or reply anything while a link is pending
+ * -> follow check if the rule asks for it -> the link message, or "follow first" with a "Je suis abonné ✅" button.
+ * No tap, no reply: no second DM.
+ */
 async function onMessage(account: Account, e: MessagingEvent) {
   const sender = e.sender?.id;
   const mid = e.message?.mid ?? e.postback?.mid;
@@ -87,11 +105,13 @@ async function onMessage(account: Account, e: MessagingEvent) {
   if (!(await firstTime(`m:${mid}`))) return console.log("Message skipped: already handled");
 
   const payload = e.message?.quick_reply?.payload ?? e.postback?.payload ?? "";
-  const mediaId = payload.startsWith("GET:") ? payload.slice(4) : await getPending(sender);
-  if (!mediaId) return console.log("Message skipped: not part of an auto-DM flow");
+  const key = payload.startsWith("GET:") ? payload.slice(4) : await getPending(sender);
+  if (!key) return console.log("Message skipped: not part of an auto-DM flow");
+  if (!isRuleKey(key)) return console.log("Message skipped: unknown button payload");
 
-  const rule = await getRule(mediaId);
-  if (!rule) return console.log(`Message skipped: no rule for media ${mediaId}`);
+  const rule = await getRule(key);
+  if (!rule) return console.log(`Message skipped: no rule ${key}`);
+  console.log(`Opt-in for rule ${key} (${payload ? "button" : "reply"})`);
 
   if (rule.followGate) {
     let follows = true;
@@ -102,15 +122,15 @@ async function onMessage(account: Account, e: MessagingEvent) {
       console.error("Follow check failed, sending link anyway:", err);
     }
     if (!follows) {
-      await sendDM(account.igId, sender, rule.followText, [followedButton(mediaId)]);
-      await logEvent(mediaId, { at: Date.now(), igsid: sender, status: "follow_asked" });
+      await sendDM(account.igId, sender, rule.followText, [followedButton(key)]);
+      await logEvent(key, { at: Date.now(), igsid: sender, status: "follow_asked" });
       return console.log("Sent follow-first message");
     }
   }
 
   await sendDM(account.igId, sender, rule.linkMessage);
   await clearPending(sender);
-  await logEvent(mediaId, { at: Date.now(), igsid: sender, status: "link_sent" });
+  await logEvent(key, { at: Date.now(), igsid: sender, status: "link_sent" });
   console.log("Sent link message");
 }
 

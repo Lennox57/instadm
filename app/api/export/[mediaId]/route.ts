@@ -1,14 +1,14 @@
 import { isLoggedIn } from "@/lib/session";
 import { getEvents } from "@/lib/store";
-import { summarize } from "@/lib/util";
+import { isRuleKey, summarize } from "@/lib/util";
 
 const cell = (v: string) => `"${v.replaceAll('"', '""')}"`;
 
-/** Commenters of one automated reel as CSV. */
+/** Commenters of one rule as CSV. The [mediaId] segment is a rule key: a media id or a global "g…" key. */
 export async function GET(_req: Request, ctx: RouteContext<"/api/export/[mediaId]">) {
   if (!(await isLoggedIn())) return new Response("Unauthorized", { status: 401 });
   const { mediaId } = await ctx.params;
-  if (!/^\d+$/.test(mediaId)) return new Response("Bad request", { status: 400 });
+  if (!isRuleKey(mediaId)) return new Response("Bad request", { status: 400 });
 
   const { rows } = summarize(await getEvents(mediaId));
   const csv = [

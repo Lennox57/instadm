@@ -1,6 +1,6 @@
 import { Redis } from "@upstash/redis";
 import type { Media } from "./ig";
-import { migrateRule, type DmEvent } from "./util";
+import { freshCount, migrateRule, type DmEvent, type RuleScope } from "./util";
 
 // Vercel's Upstash integration sets KV_REST_API_*; a direct Upstash setup uses UPSTASH_REDIS_REST_*.
 const redis = new Redis({
@@ -21,6 +21,9 @@ export type Rule = {
   followGate: boolean;
   followText: string; // sent when follow gate is on and they don't follow yet
   publicReplies: string[]; // 0-10 variants posted under the comment, one picked at random; empty = off
+  // Missing on rules saved before scopes existed = "reel". Rules are keyed by media id ("reel") or "g<hex>" (global).
+  scope?: RuleScope;
+  createdAt?: number; // ms; a "future" rule covers reels published at or after this
 };
 
 export const getAccount = () => redis.get<Account>("account");
@@ -29,9 +32,10 @@ export const setAccount = (a: Account) => redis.set("account", a);
 export const DEFAULT_RULE: Rule = {
   enabled: true,
   keywords: "",
+  // The first DM only carries the greeting and the "Envoie-moi le lien 🔗" button; the link follows the tap.
   dmMessages: [
-    "Salut {username} ! Merci pour ton commentaire 🙌 Voici ce que je t'avais promis :",
-    "Hello {username} 👋 Merci d'avoir commenté ! Comme promis :",
+    "Salut {username} ! Merci pour ton commentaire 🙌 Tu veux recevoir le lien ? Appuie sur le bouton 👇",
+    "Hello {username} 👋 Merci d'avoir commenté ! Je t'envoie le lien ? Appuie juste en dessous 👇",
   ],
   linkMessage: "",
   followGate: false,
@@ -59,24 +63,46 @@ async function migrated(rules: Record<string, Rule>) {
   return rules;
 }
 
+// Rules, their events and the pending/button payloads are all keyed by rule key: the media id for a one-reel rule,
+// "g<hex>" for a global rule (lib/util.ts isRuleKey).
 export const getRules = async () => migrated((await redis.hgetall<Record<string, Rule>>("rules")) ?? {});
-export async function getRule(mediaId: string) {
-  const rule = await redis.hget<Rule>("rules", mediaId);
-  return rule ? (await migrated({ [mediaId]: rule }))[mediaId] : null;
+export async function getRule(key: string) {
+  const rule = await redis.hget<Rule>("rules", key);
+  return rule ? (await migrated({ [key]: rule }))[key] : null;
 }
-export const setRule = (mediaId: string, rule: Rule) => redis.hset("rules", { [mediaId]: rule });
-export const deleteRule = (mediaId: string) => Promise.all([redis.hdel("rules", mediaId), redis.del(`events:${mediaId}`)]);
+export const setRule = (key: string, rule: Rule) => redis.hset("rules", { [key]: rule });
+export const deleteRule = (key: string) => Promise.all([redis.hdel("rules", key), redis.del(`events:${key}`)]);
 
 // shortcut: keeps the latest 1000 events per video; move to a real database if videos get more comments than that.
-export const logEvent = (mediaId: string, e: DmEvent) =>
-  redis.pipeline().lpush(`events:${mediaId}`, e).ltrim(`events:${mediaId}`, 0, 999).exec();
-export const getEvents = async (mediaId: string) => (await redis.lrange<DmEvent>(`events:${mediaId}`, 0, 999)) ?? [];
+export const logEvent = (key: string, e: DmEvent) =>
+  redis.pipeline().lpush(`events:${key}`, e).ltrim(`events:${key}`, 0, 999).exec();
+export const getEvents = async (key: string) => (await redis.lrange<DmEvent>(`events:${key}`, 0, 999)) ?? [];
+
+/**
+ * Deletes events older than `maxAgeMs` on every rule (one reel or global) (daily cron, app/api/cron/purge-events).
+ * Events of deleted automations are already gone (deleteRule). Returns how many events were removed.
+ */
+export async function purgeOldEvents(maxAgeMs: number, now = Date.now()) {
+  const keys = (await redis.hkeys("rules")) ?? [];
+  let removed = 0;
+  for (const id of keys) {
+    const key = `events:${id}`;
+    const events = (await redis.lrange<DmEvent>(key, 0, 999)) ?? [];
+    const keep = freshCount(events, now - maxAgeMs);
+    if (keep === events.length) continue;
+    removed += events.length - keep;
+    // shortcut: an event pushed between the read and the trim survives until the next run (it is new anyway).
+    if (keep === 0) await redis.del(key);
+    else await redis.ltrim(key, 0, keep - 1);
+  }
+  return removed;
+}
 
 /** Events for several videos in one Redis round trip. */
-export async function getEventsMany(mediaIds: string[]): Promise<DmEvent[][]> {
-  if (!mediaIds.length) return [];
+export async function getEventsMany(keys: string[]): Promise<DmEvent[][]> {
+  if (!keys.length) return [];
   const p = redis.pipeline();
-  for (const id of mediaIds) p.lrange(`events:${id}`, 0, 999);
+  for (const key of keys) p.lrange(`events:${key}`, 0, 999);
   return ((await p.exec()) as (DmEvent[] | null)[]).map((e) => e ?? []);
 }
 
@@ -86,13 +112,18 @@ export const getVideoCache = () => redis.get<VideoCache>("videos_cache");
 export const setVideoCache = (videos: Media[], ttl: number) => redis.set("videos_cache", { at: Date.now(), videos }, { ex: ttl });
 export const clearVideoCache = () => redis.del("videos_cache");
 
+// Publication date and type of a commented media, for global rules (lib/media.ts mediaInfo). Neither changes.
+export type MediaInfo = { timestamp: string; media_type: string };
+export const getMediaInfo = (id: string) => redis.get<MediaInfo>(`media_info:${id}`);
+export const setMediaInfo = (id: string, v: MediaInfo) => redis.set(`media_info:${id}`, v, { ex: 30 * 24 * 60 * 60 });
+
 type PageTokenCache = { envHash: string; token: string };
 export const getCachedPageToken = () => redis.get<PageTokenCache>("page_token_cache");
 export const setCachedPageToken = (v: PageTokenCache, ttl: number) => redis.set("page_token_cache", v, { ex: ttl });
 export const clearCachedPageToken = () => redis.del("page_token_cache");
 
-// shortcut: one pending video per commenter (latest comment wins); store a list if people often comment on several videos at once.
-export const setPending = (igsid: string, mediaId: string) => redis.set(`pending:${igsid}`, mediaId, { ex: WEEK });
+// shortcut: one pending rule per commenter (latest comment wins); store a list if people often comment on several videos at once.
+export const setPending = (igsid: string, ruleKey: string) => redis.set(`pending:${igsid}`, ruleKey, { ex: WEEK });
 export const getPending = (igsid: string) => redis.get<string>(`pending:${igsid}`);
 export const clearPending = (igsid: string) => redis.del(`pending:${igsid}`);
 

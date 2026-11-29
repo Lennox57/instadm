@@ -27,7 +27,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --test tests/*.test.ts"
+    "test": "node --test --experimental-test-module-mocks --import ./tests/resolve-ts.mjs tests/*.test.ts"
   },
   "dependencies": {
     "@upstash/redis": "^1.41.0",

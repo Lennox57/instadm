@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { loadAutomations } from "../data";
 import { Icon } from "../icons";
-import { AreaChart, Avatar, Stat, StatusBadge, Thumb, ago, fmtDate, reelTitle } from "../ui";
+import { AreaChart, Avatar, ScopeBadge, Stat, StatusBadge, Thumb, ago, deliveryLabel, fmtDate, reelTitle } from "../ui";
+import { isGlobalKey } from "@/lib/util";
 import { change, daily } from "@/lib/util";
 
 export default async function Home() {
@@ -22,7 +23,7 @@ export default async function Home() {
     .sort((a, b) => b.stats.linksDelivered - a.stats.linksDelivered || b.stats.comments - a.stats.comments)
     .slice(0, 5);
   const recent = automations
-    .flatMap((a) => a.stats.rows.map((r) => ({ ...r, mediaId: a.mediaId })))
+    .flatMap((a) => a.stats.rows.map((r) => ({ ...r, key: a.key })))
     .sort((a, b) => b.at - a.at)
     .slice(0, 6);
 
@@ -77,14 +78,14 @@ export default async function Home() {
               {top.map((a) => {
                 const rate = a.stats.rows.length ? Math.round((a.stats.linksDelivered / a.stats.rows.length) * 100) : 0;
                 return (
-                  <Link key={a.mediaId} href={`/automations/${a.mediaId}`} className="item">
-                    <Thumb media={a.media} size={40} />
+                  <Link key={a.key} href={`/automations/${a.key}`} className="item">
+                    {isGlobalKey(a.key) ? <ScopeBadge rule={a.rule} /> : <Thumb media={a.media} size={40} />}
                     <div style={{ minWidth: 0 }}>
                       {reelTitle(a.media) && <div className="item-title">{reelTitle(a.media)}</div>}
                       <div className={reelTitle(a.media) ? "item-trigger" : "item-title"}>{a.rule.keywords ? `“${a.rule.keywords}”` : "Tous les commentaires"}</div>
                       <div className="item-sub">
-                        {a.media ? fmtDate(a.media.timestamp) : "Vidéo supprimée"} ·{" "}
-                        {a.rule.followGate ? "Abonnés uniquement" : "Lien dans le 1er DM"}
+                        {isGlobalKey(a.key) ? (a.rule.scope === "future" ? "Futurs reels" : "Tous les reels") : a.media ? fmtDate(a.media.timestamp) : "Vidéo supprimée"} ·{" "}
+                        {deliveryLabel(a.rule)}
                       </div>
                     </div>
                     <span className={`badge ${a.rule.enabled ? "good" : "muted"}`}>{a.rule.enabled ? "Active" : "En pause"}</span>
@@ -109,14 +110,14 @@ export default async function Home() {
         ) : (
           <div className="feed">
             {recent.map((r) => (
-              <div key={`${r.mediaId}-${r.igsid}`} className="feed-item">
+              <div key={`${r.key}-${r.igsid}`} className="feed-item">
                 <Avatar name={r.username} small />
                 <div style={{ minWidth: 0 }}>
                   <div className="feed-top">
                     <span>{r.username ? `@${r.username}` : "Quelqu’un"}</span>
                     <time>{ago(r.at)}</time>
                   </div>
-                  <Link href={`/automations/${r.mediaId}`} className="item-sub">
+                  <Link href={`/automations/${r.key}`} className="item-sub">
                     a commenté ton reel
                   </Link>
                   {r.text && <div className="bubble">{r.text}</div>}
