@@ -11,6 +11,7 @@ let pending: Record<string, string> = {};
 let seen = new Set<string>();
 let media: Record<string, { timestamp: string; media_type: string }> = {};
 let buttonRefused = false;
+let linkButtonRefused = false;
 
 const record = (name: string) => async (...args: unknown[]) => void calls.push([name, ...args]);
 
@@ -25,6 +26,10 @@ mock.module("../lib/ig.ts", {
       return "button";
     },
     sendDM: async (_igId: string, to: string, text: string, quick?: unknown[]) => void calls.push(["dm", to, text, quick]),
+    sendLinkButton: async (to: string, text: string, title: string, url: string) => {
+      if (linkButtonRefused) throw new Error("Instagram API 400: template refused");
+      calls.push(["linkButton", to, text, title, url]);
+    },
     replyToComment: record("publicReply"),
     followsMe: async () => true,
   },
@@ -70,6 +75,7 @@ beforeEach(() => {
   seen = new Set();
   media = {};
   buttonRefused = false;
+  linkButtonRefused = false;
 });
 
 test("comment -> greeting + opt-in button only; no tap -> no second DM", async () => {
@@ -154,4 +160,18 @@ test("unknown or forged button payload is ignored", async () => {
   await tap("GET:events:111");
   await tap("GET:999");
   assert.equal(calls.length, 0);
+});
+
+test("link button: tap -> 2nd DM with an open-website button; refused -> text with the URL", async () => {
+  rules["111"] = rule({ linkMessage: "Ton quiz est prêt 👇", linkUrl: "https://lecadranlibre.com/quiz", linkButtonText: "Faire le quiz" });
+  await comment("111", "TEST-LCL");
+  await tap("GET:111");
+  assert.deepEqual(calls[1], ["linkButton", "user1", "Ton quiz est prêt 👇", "Faire le quiz", "https://lecadranlibre.com/quiz"]);
+
+  calls.length = 0;
+  linkButtonRefused = true;
+  await comment("111", "TEST-LCL", undefined, "user2");
+  await tap("GET:111", "user2");
+  assert.deepEqual(calls[1], ["dm", "user2", "Ton quiz est prêt 👇\n\nhttps://lecadranlibre.com/quiz", undefined]);
+  assert.deepEqual(events["111"].map((e) => e.status), ["button_sent", "link_sent", "button_sent", "link_sent"]);
 });

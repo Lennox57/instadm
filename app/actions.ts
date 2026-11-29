@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { getInstagramAccount, resetPageToken, subscribeWebhooks } from "@/lib/ig";
 import { clearSession, isLoggedIn, setSession } from "@/lib/session";
-import { RULE_SCOPES, cleanVariants, isGlobalKey, isRuleKey, type RuleScope } from "@/lib/util";
+import { DEFAULT_LINK_BUTTON, LINK_BUTTON_MAX, LINK_TEXT_MAX, RULE_SCOPES, cleanVariants, isHttpUrl, isGlobalKey, isRuleKey, type RuleScope } from "@/lib/util";
 import { clearVideoCache, deleteRule, getRule, setAccount, setRule } from "@/lib/store";
 
 // Instagram rejects DM text over 1000 characters.
@@ -69,6 +69,8 @@ export async function saveRule(_prev: FormState, f: FormData): Promise<FormState
     keywords: text(f, "keywords", 200),
     dmMessages: cleanVariants(f.getAll("dmMessages"), 1000),
     linkMessage: text(f, "linkMessage"),
+    linkUrl: text(f, "linkUrl", 2000) || undefined,
+    linkButtonText: text(f, "linkButtonText", LINK_BUTTON_MAX) || undefined,
     followGate: f.get("followGate") === "on",
     followText: text(f, "followText"),
     publicReplies: cleanVariants(f.getAll("publicReplies"), 1000),
@@ -77,6 +79,10 @@ export async function saveRule(_prev: FormState, f: FormData): Promise<FormState
     createdAt: previous?.createdAt ?? Date.now(),
   };
   if (rule.enabled && (!rule.dmMessages.length || !rule.linkMessage)) return { error: "Remplis le premier DM et le message avec le lien" };
+  if (rule.linkUrl && !isHttpUrl(rule.linkUrl)) return { error: "Le lien du bouton doit être une adresse complète, ex. https://lecadranlibre.com" };
+  if (rule.linkUrl && rule.linkMessage.length > LINK_TEXT_MAX) return { error: `Avec un bouton, le message avec le lien est limité à ${LINK_TEXT_MAX} caractères` };
+  if (rule.linkUrl && !rule.linkButtonText) rule.linkButtonText = DEFAULT_LINK_BUTTON;
+  if (!rule.linkUrl) rule.linkButtonText = undefined;
   if (rule.enabled && rule.followGate && !rule.followText) return { error: "Remplis le message « abonne-toi d’abord »" };
 
   await setRule(key, rule);

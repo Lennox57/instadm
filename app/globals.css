@@ -161,16 +161,16 @@ tr:last-child td { border-bottom: 0; }
 /* Automation editor */
 .editor { display: grid; grid-template-columns: minmax(320px, 1fr) 300px; gap: 28px; align-items: start; }
 .split { display: grid; grid-template-columns: 1fr; gap: 28px; }
-.rule, .login { display: flex; flex-direction: column; gap: 16px; }
+.rule, .login { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .rule label, .login label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 700; }
 .rule label.toggle { flex-direction: row; align-items: center; gap: 10px; font-weight: 600; }
 .hint { font-weight: 500; color: var(--muted); }
-input:not([type="checkbox"]), textarea {
+input:not([type="checkbox"]):not([type="radio"]), textarea {
   font: inherit; font-weight: 500; color: var(--text); background: var(--soft);
   border: 1px solid transparent; border-radius: 12px; padding: 11px 14px; resize: vertical; width: 100%;
 }
-input:not([type="checkbox"]):focus, textarea:focus { background: var(--bg); border-color: var(--accent); outline: none; }
-input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); }
+input:not([type="checkbox"]):not([type="radio"]):focus, textarea:focus { background: var(--bg); border-color: var(--accent); outline: none; }
+input[type="checkbox"], input[type="radio"] { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 
 /* Phone-style DM preview */
@@ -185,7 +185,7 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
 /* Tablet: activity column moves under the main column */
 @media (max-width: 1180px) {
   .home { grid-template-columns: 1fr; }
-  .editor { grid-template-columns: 1fr; }
+  .editor { grid-template-columns: minmax(0, 1fr); }
   .phone { position: static; }
 }
 /* Phone: sidebar becomes a top bar, stats wrap into a 2x2 grid */
@@ -241,10 +241,15 @@ input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent);
 
 /* Rule scope: badge in lists, choice at the top of the rule form */
 .scope-badge { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; color: var(--text); background: var(--soft); border: 1px solid var(--border); }
-.scope { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
-.scope legend { font-weight: 600; margin-bottom: 6px; }
-.rule .scope label { flex-direction: row; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; font-weight: 600; cursor: pointer; }
+.scope, .link-button { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.scope legend, .link-button legend { padding: 0; margin-bottom: 6px; font-size: 13px; font-weight: 700; }
+.rule .scope label { flex-direction: row; align-items: flex-start; gap: 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; font-weight: 600; cursor: pointer; }
+.rule .scope label > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .rule .scope label:has(input:checked) { border-color: var(--accent); }
 .rule .scope label:has(input:disabled) { opacity: 0.55; cursor: not-allowed; }
-.scope input { margin-top: 3px; }
-.scope .hint { display: block; font-weight: 400; }
+.scope input { margin-top: 1px; }
+.scope .hint { font-weight: 400; font-size: 12px; }
+.link-button .row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 10px; }
+@media (max-width: 640px) { .link-button .row { grid-template-columns: 1fr; } }
+/* Link button under the link message in the phone preview */
+.msg-button { align-self: flex-start; margin-top: -4px; padding: 8px 14px; border-radius: 12px; background: var(--bg); border: 1px solid var(--border); font-size: 12px; font-weight: 700; color: var(--accent); }

@@ -42,6 +42,31 @@ export function matchesKeyword(text: string, keywords: string) {
  */
 export const firstDmText = (dmMessage: string, username: string) => dmMessage.replaceAll("{username}", username).trim().slice(0, 1000);
 
+// ─── Link button ─────────────────────────────────────────────────────────
+// The 2nd DM can carry an "open website" button (Instagram button template): up to 640 characters of text and a
+// button title of up to 20 characters.
+export const LINK_TEXT_MAX = 640;
+export const LINK_BUTTON_MAX = 20;
+export const DEFAULT_LINK_BUTTON = "Ouvrir le lien";
+
+/** An absolute http(s) URL, as Instagram requires for a web_url button. */
+export function isHttpUrl(s: string) {
+  try {
+    const u = new URL(s);
+    return (u.protocol === "https:" || u.protocol === "http:") && !!u.hostname.includes(".");
+  } catch {
+    return false;
+  }
+}
+
+/** The 2nd DM as plain text, when there is no button or Instagram refused it: the URL goes under the text. */
+export function linkAsText(r: { linkMessage: string; linkUrl?: string }) {
+  const text = r.linkMessage.trim();
+  const url = r.linkUrl?.trim();
+  if (!url || text.includes(url)) return text;
+  return text ? `${text}\n\n${url}` : url;
+}
+
 // ─── Rule scope ──────────────────────────────────────────────────────────
 // A rule covers one reel (key = the media id, as before), or every reel published after the rule was created
 // ("future"), or every reel ("all"). Global rules live in the same Redis hash under a "g" + hex key.

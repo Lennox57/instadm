@@ -8,7 +8,7 @@ import { Thumb, fmtDate } from "./ui";
 import { VariantList } from "./VariantList";
 import type { Media } from "@/lib/ig";
 import type { Rule } from "@/lib/store";
-import { ruleScope, type RuleScope } from "@/lib/util";
+import { DEFAULT_LINK_BUTTON, LINK_BUTTON_MAX, LINK_TEXT_MAX, ruleScope, type RuleScope } from "@/lib/util";
 
 /**
  * Create or edit a rule. `ruleKey` = the rule being edited (none = new). `mediaId` = the reel of a one-reel rule.
@@ -98,8 +98,37 @@ export function RuleForm({
 
             <label>
               Message avec le lien <span className="hint">Envoyé dans un 2e DM, seulement quand la personne appuie sur le bouton.</span>
-              <textarea name="linkMessage" rows={3} defaultValue={rule.linkMessage} onChange={set("linkMessage")} placeholder="Et voilà : https://..." />
+              <textarea
+                name="linkMessage"
+                rows={3}
+                maxLength={draft.linkUrl ? LINK_TEXT_MAX : 1000}
+                defaultValue={rule.linkMessage}
+                onChange={set("linkMessage")}
+                placeholder={draft.linkUrl ? "Ton quiz est prêt 👇" : "Et voilà : https://..."}
+              />
             </label>
+
+            <fieldset className="link-button">
+              <legend>
+                Bouton lien <span className="hint">Optionnel. Affiche un bouton cliquable sous le message au lieu d’une URL brute.</span>
+              </legend>
+              <div className="row">
+                <label>
+                  Texte du bouton <span className="hint">{LINK_BUTTON_MAX} caractères max.</span>
+                  <input
+                    name="linkButtonText"
+                    maxLength={LINK_BUTTON_MAX}
+                    defaultValue={rule.linkButtonText ?? ""}
+                    onChange={set("linkButtonText")}
+                    placeholder={DEFAULT_LINK_BUTTON}
+                  />
+                </label>
+                <label>
+                  Lien <span className="hint">Adresse complète.</span>
+                  <input name="linkUrl" type="url" inputMode="url" defaultValue={rule.linkUrl ?? ""} onChange={set("linkUrl")} placeholder="https://lecadranlibre.com" />
+                </label>
+              </div>
+            </fieldset>
 
             <label className="toggle">
               <input type="checkbox" name="followGate" defaultChecked={rule.followGate} onChange={set("followGate")} />
@@ -147,7 +176,7 @@ function Preview({ rule, username }: { rule: Rule; username: string }) {
   const variants = Math.max(dms.length, replies.length, 1);
   const greeting = (dms[n % Math.max(dms.length, 1)] ?? "").replaceAll("{username}", name);
   const publicReply = replies[n % Math.max(replies.length, 1)];
-  const link = rule.linkMessage.trim() || "Ton lien apparaît ici";
+  const link = rule.linkMessage.trim() || (rule.linkUrl?.trim() ? "Ton message apparaît ici" : "Ton lien apparaît ici");
   const keyword = rule.keywords.split(",")[0]?.trim() || "le lien stp 🙏";
 
   return (
@@ -174,6 +203,11 @@ function Preview({ rule, username }: { rule: Rule; username: string }) {
         </>
       )}
       <div className="msg them">{link}</div>
+      {rule.linkUrl?.trim() && (
+        <span className="msg-button" title={rule.linkUrl}>
+          {rule.linkButtonText?.trim() || DEFAULT_LINK_BUTTON} ↗
+        </span>
+      )}
     </aside>
   );
 }

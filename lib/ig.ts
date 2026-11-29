@@ -126,6 +126,19 @@ function sendMessage(_igId: string, recipient: object, text: string, quickReplie
 export const sendDM = (igId: string, igsid: string, text: string, quickReplies?: QuickReply[]) =>
   sendMessage(igId, { id: igsid }, text, quickReplies);
 
+/** A DM with an "open website" button under the text (button template; only after the user messaged us). */
+export const sendLinkButton = (igsid: string, text: string, title: string, url: string) =>
+  call("/me/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      recipient: { id: igsid },
+      message: {
+        attachment: { type: "template", payload: { template_type: "button", text, buttons: [{ type: "web_url", url, title }] } },
+      },
+    }),
+  });
+
 /** Public reply under a comment (needs instagram_manage_comments). */
 export const replyToComment = (commentId: string, message: string) =>
   call(`/${commentId}/replies?message=${encodeURIComponent(message)}`, { method: "POST" });

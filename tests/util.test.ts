@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { change, freshCount, cleanVariants, daily, firstDmText, isRuleKey, pickGlobalRule, matchesKeyword, migrateRule, pickVariant, summarize, readSigned, signValue, variantId, variantStats, verifySignature } from "../lib/util.ts";
+import { change, freshCount, cleanVariants, daily, firstDmText, isHttpUrl, linkAsText, isRuleKey, pickGlobalRule, matchesKeyword, migrateRule, pickVariant, summarize, readSigned, signValue, variantId, variantStats, verifySignature } from "../lib/util.ts";
 
 test("keywords", () => {
   assert.ok(matchesKeyword("anything", ""));
@@ -163,4 +163,14 @@ test("freshCount keeps the newest-first prefix at or after the cutoff", () => {
   assert.equal(freshCount([{ at: 300 }, { at: 200 }, { at: 100 }, { at: 50 }], 100), 3);
   assert.equal(freshCount([{ at: 300 }, { at: 200 }], 100), 2);
   assert.equal(freshCount([{ at: 99 }, { at: 300 }], 100), 0); // stops at the first older event
+});
+
+test("link button helpers", () => {
+  assert.ok(isHttpUrl("https://lecadranlibre.com/quiz?utm_source=ig"));
+  assert.ok(!isHttpUrl("lecadranlibre.com"));
+  assert.ok(!isHttpUrl("javascript:alert(1)"));
+  assert.ok(!isHttpUrl("https://localhost"));
+  assert.equal(linkAsText({ linkMessage: "Voilà !", linkUrl: "https://x.dev" }), "Voilà !\n\nhttps://x.dev");
+  assert.equal(linkAsText({ linkMessage: "Voilà : https://x.dev", linkUrl: "https://x.dev" }), "Voilà : https://x.dev");
+  assert.equal(linkAsText({ linkMessage: "Voilà : https://x.dev" }), "Voilà : https://x.dev");
 });

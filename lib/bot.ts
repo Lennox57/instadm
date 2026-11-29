@@ -1,7 +1,7 @@
-import { followsMe, replyToComment, sendDM, sendPrivateReply } from "./ig";
+import { followsMe, replyToComment, sendDM, sendLinkButton, sendPrivateReply } from "./ig";
 import { mediaInfo } from "./media";
 import { clearPending, firstTime, getAccount, getPending, getRule, getRules, logEvent, setPending, type Account, type Rule } from "./store";
-import { firstDmText, isRuleKey, matchesKeyword, pickGlobalRule, pickVariant, ruleScope, variantId, type DmEvent, type DmStatus } from "./util";
+import { DEFAULT_LINK_BUTTON, firstDmText, isRuleKey, linkAsText, matchesKeyword, pickGlobalRule, pickVariant, ruleScope, variantId, type DmEvent, type DmStatus } from "./util";
 
 // Quick-reply titles are cut at 20 characters. Payload = "GET:<rule key>" (the media id for a one-reel rule, so
 // buttons sent before global rules existed still work).
@@ -128,10 +128,22 @@ async function onMessage(account: Account, e: MessagingEvent) {
     }
   }
 
-  await sendDM(account.igId, sender, rule.linkMessage);
+  await sendLink(account, sender, rule);
   await clearPending(sender);
   await logEvent(key, { at: Date.now(), igsid: sender, status: "link_sent" });
   console.log("Sent link message");
+}
+
+/** The 2nd DM: the link message, with an "open website" button if the rule has one (plain text if Instagram refuses it). */
+async function sendLink(account: Account, to: string, rule: Rule) {
+  if (rule.linkUrl) {
+    try {
+      return await sendLinkButton(to, rule.linkMessage, rule.linkButtonText || DEFAULT_LINK_BUTTON, rule.linkUrl);
+    } catch (e) {
+      console.warn("Link button failed, sending the link as text:", e);
+    }
+  }
+  await sendDM(account.igId, to, linkAsText(rule));
 }
 
 export async function handleWebhook(body: WebhookBody) {

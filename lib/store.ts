@@ -17,7 +17,10 @@ export type Rule = {
   enabled: boolean;
   keywords: string; // comma-separated, empty = any comment
   dmMessages: string[]; // 1-10 variants of the first DM (reply to the comment); one is picked at random per comment
-  linkMessage: string; // the promised link / repo / code
+  linkMessage: string; // the promised link / repo / code; with a link button, the text above the button
+  // Optional "open website" button under the link message (2nd DM). Missing on older rules = plain text.
+  linkUrl?: string;
+  linkButtonText?: string; // max 20 characters
   followGate: boolean;
   followText: string; // sent when follow gate is on and they don't follow yet
   publicReplies: string[]; // 0-10 variants posted under the comment, one picked at random; empty = off
