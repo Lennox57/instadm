@@ -13,15 +13,18 @@ const account = async () => (await currentAccount()) as Account;
 export async function loadAutomations() {
   const [acc, rules] = await Promise.all([account(), getRules()]);
   const keys = Object.keys(rules);
-  const [media, events] = await Promise.all([mediaByIds(keys.filter((k) => !isGlobalKey(k))), getEventsMany(keys)]);
+  // One-reel rules show their reel; "next reel" rules show the reel they attached to, once they have.
+  const reelOf = (key: string) => (isGlobalKey(key) ? rules[key].boundMediaId : key);
+  const reelIds = keys.map(reelOf).filter((id): id is string => !!id);
+  const [media, events] = await Promise.all([mediaByIds(reelIds), getEventsMany(keys)]);
   const automations = keys.map((key, i) => ({
     key,
     rule: rules[key],
-    media: media.get(key),
+    media: media.get(reelOf(key) ?? ""),
     events: events[i],
     stats: summarize(events[i]),
   }));
-  const rank = (a: (typeof automations)[number]) => (isGlobalKey(a.key) ? `~${a.rule.createdAt ?? 0}` : a.media?.timestamp ?? "");
+  const rank = (a: (typeof automations)[number]) => (isGlobalKey(a.key) && !a.media ? `~${a.rule.createdAt ?? 0}` : a.media?.timestamp ?? "");
   automations.sort((a, b) => rank(b).localeCompare(rank(a)));
   return { account: acc, automations };
 }
@@ -38,12 +41,9 @@ export async function loadVideos() {
 
 /** One rule's editor: the rule and its analytics if it exists, and the reel for a one-reel rule. */
 export async function loadAutomation(key: string) {
-  const global = isGlobalKey(key);
-  const [acc, rule, events, media] = await Promise.all([
-    account(),
-    getRule(key),
-    getEvents(key),
-    global ? new Map<string, Media>() : mediaByIds([key], true),
-  ]);
-  return { account: acc, rule, events, stats: rule ? summarize(events) : undefined, media: media.get(key) };
+  const [acc, rule, events] = await Promise.all([account(), getRule(key), getEvents(key)]);
+  // A global rule has no reel, except a "next reel" rule once it attached itself to one.
+  const reelId = isGlobalKey(key) ? rule?.boundMediaId : key;
+  const media = reelId ? (await mediaByIds([reelId], true)).get(reelId) : undefined;
+  return { account: acc, rule, events, stats: rule ? summarize(events) : undefined, media };
 }

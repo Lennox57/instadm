@@ -22,6 +22,7 @@ export function RuleForm({
   username,
   videos,
   automated,
+  boundMedia,
 }: {
   ruleKey?: string;
   mediaId?: string;
@@ -29,6 +30,7 @@ export function RuleForm({
   username: string;
   videos?: Media[];
   automated?: string[];
+  boundMedia?: Media; // "next reel" rule: the reel it attached to
 }) {
   const [state, action, pending] = useActionState<FormState, FormData>(saveRule, {});
   const [scope, setScope] = useState<RuleScope>(ruleScope(rule));
@@ -56,6 +58,18 @@ export function RuleForm({
             </span>
           </label>
           <label>
+            <input type="radio" name="scope" value="next" checked={scope === "next"} disabled={disabled("next")} onChange={() => setScope("next")} />
+            <span>
+              ⏭️ Mon prochain reel
+              <span className="hint">
+                {rule.boundMediaId && ruleScope(rule) === "next"
+                  ? `Attachée à ton reel ${boundMedia ? `du ${fmtDate(boundMedia.timestamp)}` : rule.boundMediaId}. Les reels suivants ne sont pas concernés.`
+                  : "Prépare la règle à l’avance : elle s’appliquera au premier reel que tu publieras après l’avoir enregistrée, et à lui seul."}
+                {lockedTo === "reel" && " Pour ça, crée une nouvelle règle."}
+              </span>
+            </span>
+          </label>
+          <label>
             <input type="radio" name="scope" value="future" checked={scope === "future"} disabled={disabled("future")} onChange={() => setScope("future")} />
             <span>
               🆕 Tous mes futurs reels
@@ -80,7 +94,8 @@ export function RuleForm({
           <>
             <label className="toggle">
               <input type="checkbox" name="enabled" defaultChecked={rule.enabled} />
-              Active : envoyer un DM aux personnes qui commentent {scope === "reel" ? "ce reel" : scope === "future" ? "mes futurs reels" : "mes reels"}
+              Active : envoyer un DM aux personnes qui commentent{" "}
+              {scope === "reel" ? "ce reel" : scope === "next" ? "mon prochain reel" : scope === "future" ? "mes futurs reels" : "mes reels"}
             </label>
 
             <label>

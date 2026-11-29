@@ -15,7 +15,7 @@ export const StatusBadge = ({ status }: { status: DmStatus }) => (
   <span className={`badge ${STATUS[status][1]}`}>{STATUS[status][0]}</span>
 );
 
-const SCOPE: Record<RuleScope, string> = { reel: "📱 Reel", future: "🆕 Futurs reels", all: "🌐 Tous les reels" };
+const SCOPE: Record<RuleScope, string> = { reel: "📱 Reel", next: "⏭️ Prochain reel", future: "🆕 Futurs reels", all: "🌐 Tous les reels" };
 export const scopeLabel = (r: { scope?: RuleScope }) => SCOPE[ruleScope(r)];
 /** Which reels a rule covers. */
 export const ScopeBadge = ({ rule }: { rule: { scope?: RuleScope } }) => <span className="scope-badge">{scopeLabel(rule)}</span>;

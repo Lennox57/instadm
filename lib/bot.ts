@@ -1,6 +1,6 @@
 import { followsMe, replyToComment, sendDM, sendLinkButton, sendPrivateReply } from "./ig";
 import { mediaInfo } from "./media";
-import { clearPending, firstTime, getAccount, getPending, getRule, getRules, logEvent, setPending, type Account, type Rule } from "./store";
+import { bindNextRule, clearPending, firstTime, getAccount, getPending, getRule, getRules, logEvent, setPending, type Account, type Rule } from "./store";
 import { DEFAULT_LINK_BUTTON, firstDmText, isRuleKey, linkAsText, matchesKeyword, pickGlobalRule, pickVariant, ruleScope, variantId, type DmEvent, type DmStatus } from "./util";
 
 // Quick-reply titles are cut at 20 characters. Payload = "GET:<rule key>" (the media id for a one-reel rule, so
@@ -31,19 +31,31 @@ type WebhookBody = {
 
 /**
  * The rule for a comment on `mediaId`: the reel's own rule if it has one (it always wins, even paused or without a
- * keyword match), else the global rule ("future" / "all") picked by pickGlobalRule. Null = not automated.
+ * keyword match), else the global rule picked by pickGlobalRule. A "next reel" rule that is still waiting attaches
+ * itself to this reel here; if another reel won that race, it is dropped and the pick runs again. Null = not automated.
  */
 async function findRule(mediaId: string, text: string): Promise<[key: string, rule: Rule] | null> {
   const own = await getRule(mediaId);
   if (own) return [mediaId, own];
-  const globals = Object.entries(await getRules()).filter(([, r]) => ruleScope(r) !== "reel");
+  let globals = Object.entries(await getRules()).filter(([, r]) => ruleScope(r) !== "reel");
   if (!globals.length) return null;
-  const media = await mediaInfo(mediaId);
-  if (!media) {
+  const info = await mediaInfo(mediaId);
+  if (!info) {
     console.warn(`Comment skipped: media ${mediaId} not found on Instagram`);
     return null;
   }
-  return pickGlobalRule(globals, media, text);
+  for (;;) {
+    const picked = pickGlobalRule(globals, { id: mediaId, ...info }, text);
+    if (!picked) return null;
+    const [key, rule] = picked;
+    if (ruleScope(rule) !== "next" || rule.boundMediaId) return picked;
+    const bound = await bindNextRule(key, mediaId);
+    if (bound === mediaId) {
+      console.log(`Next-reel rule ${key} attached to media ${mediaId}`);
+      return [key, { ...rule, boundMediaId: bound }];
+    }
+    globals = globals.map(([k, r]) => (k === key ? [k, { ...r, boundMediaId: bound }] : [k, r]));
+  }
 }
 
 /** Step 1: someone comments on an automated reel -> one private-reply DM (greeting only) + "Envoie-moi le lien 🔗". */

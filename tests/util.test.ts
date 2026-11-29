@@ -55,7 +55,7 @@ test("rule keys", () => {
 test("global rules: scope, date, priority", () => {
   const created = Date.parse("2026-11-29T10:00:00Z");
   const rule = (over: object) => ({ enabled: true, keywords: "", scope: "future" as const, createdAt: created, ...over });
-  const reel = (iso: string, media_type = "VIDEO") => ({ timestamp: iso.replace("Z", "+0000"), media_type });
+  const reel = (iso: string, media_type = "VIDEO", id = "m1") => ({ id, timestamp: iso.replace("Z", "+0000"), media_type });
   const after = reel("2026-11-29T11:00:00Z");
   const before = reel("2026-11-28T11:00:00Z");
 
@@ -173,4 +173,25 @@ test("link button helpers", () => {
   assert.equal(linkAsText({ linkMessage: "Voilà !", linkUrl: "https://x.dev" }), "Voilà !\n\nhttps://x.dev");
   assert.equal(linkAsText({ linkMessage: "Voilà : https://x.dev", linkUrl: "https://x.dev" }), "Voilà : https://x.dev");
   assert.equal(linkAsText({ linkMessage: "Voilà : https://x.dev" }), "Voilà : https://x.dev");
+});
+
+test("next-reel rule: any reel after it until attached, then only that reel; it goes before other global rules", () => {
+  const created = Date.parse("2026-11-29T10:00:00Z");
+  const base = { enabled: true, keywords: "", createdAt: created };
+  const reel = (id: string, iso: string) => ({ id, timestamp: iso.replace("Z", "+0000"), media_type: "VIDEO" });
+  const before = reel("old", "2026-11-28T10:00:00Z");
+  const next = reel("new1", "2026-11-30T10:00:00Z");
+  const later = reel("new2", "2026-12-02T10:00:00Z");
+
+  const waiting = { ...base, scope: "next" as const };
+  assert.equal(pickGlobalRule([["gaaaaaaaa", waiting]], before, "x"), null);
+  assert.equal(pickGlobalRule([["gaaaaaaaa", waiting]], next, "x")?.[0], "gaaaaaaaa");
+
+  const attached = { ...waiting, boundMediaId: "new1" };
+  assert.equal(pickGlobalRule([["gaaaaaaaa", attached]], next, "x")?.[0], "gaaaaaaaa");
+  assert.equal(pickGlobalRule([["gaaaaaaaa", attached]], later, "x"), null, "the reel after the next one is not covered");
+
+  // Even if an "all reels" rule is older, the next-reel rule prepared for this reel wins.
+  const all = { ...base, scope: "all" as const, createdAt: created - 1000 };
+  assert.equal(pickGlobalRule([["gbbbbbbbb", all], ["gaaaaaaaa", waiting]], next, "x")?.[0], "gaaaaaaaa");
 });

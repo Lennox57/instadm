@@ -5,8 +5,8 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { getInstagramAccount, resetPageToken, subscribeWebhooks } from "@/lib/ig";
 import { clearSession, isLoggedIn, setSession } from "@/lib/session";
-import { DEFAULT_LINK_BUTTON, LINK_BUTTON_MAX, LINK_TEXT_MAX, RULE_SCOPES, cleanVariants, isHttpUrl, isGlobalKey, isRuleKey, type RuleScope } from "@/lib/util";
-import { clearVideoCache, deleteRule, getRule, setAccount, setRule } from "@/lib/store";
+import { DEFAULT_LINK_BUTTON, LINK_BUTTON_MAX, LINK_TEXT_MAX, RULE_SCOPES, cleanVariants, isHttpUrl, isGlobalKey, isRuleKey, ruleScope, type RuleScope } from "@/lib/util";
+import { clearVideoCache, deleteRule, getRule, setAccount, setRule, unbindNextRule } from "@/lib/store";
 
 // Instagram rejects DM text over 1000 characters.
 const text = (f: FormData, key: string, max = 1000) => String(f.get(key) ?? "").trim().slice(0, max);
@@ -75,8 +75,11 @@ export async function saveRule(_prev: FormState, f: FormData): Promise<FormState
     followText: text(f, "followText"),
     publicReplies: cleanVariants(f.getAll("publicReplies"), 1000),
     scope,
-    // A "future" rule covers reels published from its creation on; editing it later doesn't move that date.
-    createdAt: previous?.createdAt ?? Date.now(),
+    // "next" / "future" rules cover reels published from their creation on; editing doesn't move that date, but a
+    // rule switched to "next" waits for the reel published after the switch, not one already out.
+    createdAt: previous && !(scope === "next" && ruleScope(previous) !== "next") ? (previous.createdAt ?? Date.now()) : Date.now(),
+    // A "next reel" rule stays on the reel it attached to; switching to another scope forgets it.
+    boundMediaId: scope === "next" ? previous?.boundMediaId : undefined,
   };
   if (rule.enabled && (!rule.dmMessages.length || !rule.linkMessage)) return { error: "Remplis le premier DM et le message avec le lien" };
   if (rule.linkUrl && !isHttpUrl(rule.linkUrl)) return { error: "Le lien du bouton doit être une adresse complète, ex. https://lecadranlibre.com" };
@@ -86,6 +89,7 @@ export async function saveRule(_prev: FormState, f: FormData): Promise<FormState
   if (rule.enabled && rule.followGate && !rule.followText) return { error: "Remplis le message « abonne-toi d’abord »" };
 
   await setRule(key, rule);
+  if (previous?.boundMediaId && !rule.boundMediaId) await unbindNextRule(key);
   revalidatePath("/", "layout");
   // A new global rule gets its own page; React resets <form action> fields after submit, and re-rendering with the
   // saved rule makes that reset show the new values.

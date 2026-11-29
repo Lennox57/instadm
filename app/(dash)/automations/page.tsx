@@ -49,11 +49,15 @@ export default async function AutomationsPage() {
                   <tr key={a.key}>
                     <td>
                       <Link href={`/automations/${a.key}`} className="video-cell">
-                        {isGlobalKey(a.key) ? (
+                        {isGlobalKey(a.key) && !a.media ? (
                           <div>
                             <ScopeBadge rule={a.rule} />
                             <div className="item-sub">
-                              {a.rule.scope === "future" ? `Reels publiés depuis le ${fmtDate(a.rule.createdAt ?? 0)}` : "Actuels et futurs"}
+                              {a.rule.scope === "next"
+                                ? "En attente de ton prochain reel"
+                                : a.rule.scope === "future"
+                                  ? `Reels publiés depuis le ${fmtDate(a.rule.createdAt ?? 0)}`
+                                  : "Actuels et futurs"}
                             </div>
                           </div>
                         ) : (

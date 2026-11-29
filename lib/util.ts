@@ -68,39 +68,55 @@ export function linkAsText(r: { linkMessage: string; linkUrl?: string }) {
 }
 
 // ─── Rule scope ──────────────────────────────────────────────────────────
-// A rule covers one reel (key = the media id, as before), or every reel published after the rule was created
-// ("future"), or every reel ("all"). Global rules live in the same Redis hash under a "g" + hex key.
+// A rule covers one reel (key = the media id, as before), or the next reel published after the rule was saved
+// ("next": prepared in advance, it attaches itself to that reel on its first comment), or every reel published
+// after the rule was created ("future"), or every reel ("all"). Global rules live in the same Redis hash under a
+// "g" + hex key.
 
-export type RuleScope = "reel" | "future" | "all";
-export const RULE_SCOPES: RuleScope[] = ["reel", "future", "all"];
+export type RuleScope = "reel" | "next" | "future" | "all";
+export const RULE_SCOPES: RuleScope[] = ["reel", "next", "future", "all"];
 /** Rules saved before scopes existed have none: they cover one reel. */
 export const ruleScope = (r: { scope?: RuleScope }): RuleScope => r.scope ?? "reel";
 /** A media id, or a global rule key. Anything else coming from a URL, a form or a button payload is refused. */
 export const isRuleKey = (k: string) => /^\d+$/.test(k) || /^g[0-9a-f]{8,32}$/.test(k);
 export const isGlobalKey = (k: string) => k.startsWith("g");
 
-type GlobalCandidate = { scope?: RuleScope; createdAt?: number; enabled: boolean; keywords: string };
+type GlobalCandidate = { scope?: RuleScope; createdAt?: number; boundMediaId?: string; enabled: boolean; keywords: string };
+
+/** Does a global rule cover this media (already known to be a video)? */
+function covers(r: GlobalCandidate, media: { id: string; published: number }) {
+  const after = Number.isFinite(media.published) && media.published >= (r.createdAt ?? Infinity);
+  switch (ruleScope(r)) {
+    case "all":
+      return true;
+    case "future":
+      return after;
+    case "next":
+      // Attached to its reel once that reel got its first comment; before that, any reel published after it.
+      return r.boundMediaId ? r.boundMediaId === media.id : after;
+    default:
+      return false;
+  }
+}
 
 /**
- * Which global rule handles a comment on a reel that has no rule of its own. Applicable = the media is a video and,
- * for "future" rules, was published at or after the rule's creation. Among them (oldest rule first) the first active
- * one whose keywords match wins. If none matches, the oldest active applicable rule is returned (or the oldest
- * paused one) so the comment is still recorded there as "no keyword" / "paused". Null = no global rule applies.
+ * Which global rule handles a comment on a reel that has no rule of its own. Applicable = the media is a video
+ * covered by the rule (see covers). "Next reel" rules come first (they were prepared for that very reel), then the
+ * others, oldest first. Among them the first active one whose keywords match wins. If none matches, the first active
+ * applicable rule is returned (or the first paused one) so the comment is still recorded there as "no keyword" /
+ * "paused". Null = no global rule applies.
  */
 export function pickGlobalRule<R extends GlobalCandidate>(
   rules: [key: string, rule: R][],
-  media: { timestamp: string; media_type: string },
+  media: { id: string; timestamp: string; media_type: string },
   text: string,
 ): [key: string, rule: R] | null {
   if (media.media_type !== "VIDEO") return null;
-  const published = Date.parse(media.timestamp);
+  const m = { id: media.id, published: Date.parse(media.timestamp) };
+  const rank = (r: R) => (ruleScope(r) === "next" ? 0 : 1);
   const applicable = rules
-    .filter(([, r]) => {
-      const scope = ruleScope(r);
-      if (scope === "all") return true;
-      return scope === "future" && Number.isFinite(published) && published >= (r.createdAt ?? Infinity);
-    })
-    .sort((a, b) => (a[1].createdAt ?? 0) - (b[1].createdAt ?? 0) || a[0].localeCompare(b[0]));
+    .filter(([, r]) => covers(r, m))
+    .sort((a, b) => rank(a[1]) - rank(b[1]) || (a[1].createdAt ?? 0) - (b[1].createdAt ?? 0) || a[0].localeCompare(b[0]));
   return (
     applicable.find(([, r]) => r.enabled && matchesKeyword(text, r.keywords)) ??
     applicable.find(([, r]) => r.enabled) ??

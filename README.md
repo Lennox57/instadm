@@ -55,7 +55,7 @@ Built on the official **Meta Instagram Graph API** (webhooks plus private replie
 ## Features
 
 **Automations**
-- **Rules for one reel, or for all of them.** A rule covers one reel you pick from a grid, **all your future reels** (every reel published after the rule was created, nothing to reconfigure when you post), or **all your reels**, past and future. A reel's own rule always wins over a global one; between several global rules, the oldest one whose keyword matches wins.
+- **Rules for one reel, the next one, or all of them.** A rule covers one reel you pick from a grid, **your next reel** (prepare it before posting, even away from home: it attaches itself to the first reel published after you saved it, on that reel's first comment, and to that reel only), **all your future reels** (every reel published after the rule was created), or **all your reels**, past and future. A reel's own rule always wins; then "next reel" rules; then the oldest global rule whose keyword matches.
 - **Trigger keywords.** `link, repo, code` matches whole words, case-insensitive. Leave it empty to reply to every comment.
 - **Opt-in before the link:** the first DM only carries your message and an **Envoie-moi le lien 🔗** button. The link goes out in a second DM once they tap it, so nobody who doesn't want it gets it. If Instagram refuses the button, the first DM asks them to reply instead, and any reply gets the link.
 - **Followers only (optional):** tapping the button first checks whether they follow you. Followers get the link. Everyone else gets a "follow me first" message with an **I followed ✅** button that checks again.
@@ -310,7 +310,8 @@ tests/bot.test.ts             Webhook flows with Meta and Redis mocked
 | Key | Contents |
 |---|---|
 | `account` | Your Instagram account ID and username |
-| `rules` | One rule per key: a reel's media ID, or `g<hex>` for a "future reels" / "all reels" rule |
+| `rules` | One rule per key: a reel's media ID, or `g<hex>` for a "next reel" / "future reels" / "all reels" rule |
+| `bound:<rule key>` | The reel a "next reel" rule attached itself to |
 | `events:<rule key>` | The last 1,000 comments/DMs for that rule (for analytics), at most 30 days old |
 | `pending:<user>` | Which rule a commenter is waiting on (expires in 7 days) |
 | `media_info:<id>` | Publication date and type of a commented media, for "future reels" rules (expires in 30 days) |

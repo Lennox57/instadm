@@ -26,7 +26,8 @@ export type Rule = {
   publicReplies: string[]; // 0-10 variants posted under the comment, one picked at random; empty = off
   // Missing on rules saved before scopes existed = "reel". Rules are keyed by media id ("reel") or "g<hex>" (global).
   scope?: RuleScope;
-  createdAt?: number; // ms; a "future" rule covers reels published at or after this
+  createdAt?: number; // ms; "next" / "future" rules cover reels published at or after this
+  boundMediaId?: string; // "next" rule: the reel it attached itself to (on that reel's first comment)
 };
 
 export const getAccount = () => redis.get<Account>("account");
@@ -74,7 +75,21 @@ export async function getRule(key: string) {
   return rule ? (await migrated({ [key]: rule }))[key] : null;
 }
 export const setRule = (key: string, rule: Rule) => redis.hset("rules", { [key]: rule });
-export const deleteRule = (key: string) => Promise.all([redis.hdel("rules", key), redis.del(`events:${key}`)]);
+export const deleteRule = (key: string) => Promise.all([redis.hdel("rules", key), redis.del(`events:${key}`, `bound:${key}`)]);
+
+/**
+ * Attaches a "next reel" rule to `mediaId`, once: SET NX on bound:<key> settles a race between comments on two
+ * new reels. Returns the reel the rule ends up attached to (this one, or the one that won).
+ */
+export async function bindNextRule(key: string, mediaId: string) {
+  const won = (await redis.set(`bound:${key}`, mediaId, { nx: true })) === "OK";
+  const bound = won ? mediaId : ((await redis.get<string>(`bound:${key}`)) ?? mediaId);
+  const rule = await redis.hget<Rule>("rules", key);
+  if (rule && rule.boundMediaId !== bound) await redis.hset("rules", { [key]: { ...rule, boundMediaId: bound } });
+  return String(bound);
+}
+/** Re-arms a "next reel" rule (scope changed, or Sam asked to wait for the following reel). */
+export const unbindNextRule = (key: string) => redis.del(`bound:${key}`);
 
 // shortcut: keeps the latest 1000 events per video; move to a real database if videos get more comments than that.
 export const logEvent = (key: string, e: DmEvent) =>

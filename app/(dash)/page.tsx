@@ -79,12 +79,12 @@ export default async function Home() {
                 const rate = a.stats.rows.length ? Math.round((a.stats.linksDelivered / a.stats.rows.length) * 100) : 0;
                 return (
                   <Link key={a.key} href={`/automations/${a.key}`} className="item">
-                    {isGlobalKey(a.key) ? <ScopeBadge rule={a.rule} /> : <Thumb media={a.media} size={40} />}
+                    {isGlobalKey(a.key) && !a.media ? <ScopeBadge rule={a.rule} /> : <Thumb media={a.media} size={40} />}
                     <div style={{ minWidth: 0 }}>
                       {reelTitle(a.media) && <div className="item-title">{reelTitle(a.media)}</div>}
                       <div className={reelTitle(a.media) ? "item-trigger" : "item-title"}>{a.rule.keywords ? `“${a.rule.keywords}”` : "Tous les commentaires"}</div>
                       <div className="item-sub">
-                        {isGlobalKey(a.key) ? (a.rule.scope === "future" ? "Futurs reels" : "Tous les reels") : a.media ? fmtDate(a.media.timestamp) : "Vidéo supprimée"} ·{" "}
+                        {a.media ? fmtDate(a.media.timestamp) : isGlobalKey(a.key) ? ({ next: "Prochain reel (en attente)", future: "Futurs reels", all: "Tous les reels", reel: "" })[a.rule.scope ?? "reel"] : "Vidéo supprimée"} ·{" "}
                         {deliveryLabel(a.rule)}
                       </div>
                     </div>

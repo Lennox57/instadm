@@ -8,6 +8,7 @@ const calls: Call[] = [];
 let rules: Record<string, Record<string, unknown>> = {};
 let events: Record<string, { status: string; mediaId?: string }[]> = {};
 let pending: Record<string, string> = {};
+let bound: Record<string, string> = {};
 let seen = new Set<string>();
 let media: Record<string, { timestamp: string; media_type: string }> = {};
 let buttonRefused = false;
@@ -54,6 +55,11 @@ mock.module("../lib/store.ts", {
     setPending: async (igsid: string, k: string) => void (pending[igsid] = k),
     getPending: async (igsid: string) => pending[igsid] ?? null,
     clearPending: async (igsid: string) => void delete pending[igsid],
+    bindNextRule: async (key: string, mediaId: string) => {
+      bound[key] ??= mediaId; // SET NX
+      if (rules[key]) rules[key] = { ...rules[key], boundMediaId: bound[key] };
+      return bound[key];
+    },
   },
 });
 mock.module("../lib/media.ts", { namedExports: { mediaInfo: async (id: string) => media[id] ?? null } });
@@ -72,6 +78,7 @@ beforeEach(() => {
   rules = {};
   events = {};
   pending = {};
+  bound = {};
   seen = new Set();
   media = {};
   buttonRefused = false;
@@ -174,4 +181,36 @@ test("link button: tap -> 2nd DM with an open-website button; refused -> text wi
   await tap("GET:111", "user2");
   assert.deepEqual(calls[1], ["dm", "user2", "Ton quiz est prêt 👇\n\nhttps://lecadranlibre.com/quiz", undefined]);
   assert.deepEqual(events["111"].map((e) => e.status), ["button_sent", "link_sent", "button_sent", "link_sent"]);
+});
+
+test("next-reel rule: attaches to the first new reel commented, then ignores the reels after it", async () => {
+  rules.gaaaaaaaa = rule({ scope: "next", createdAt: RULE_CREATED });
+  media.old1 = { timestamp: "2026-11-28T09:00:00+0000", media_type: "VIDEO" };
+  media.new1 = { timestamp: "2026-11-30T09:00:00+0000", media_type: "VIDEO" };
+  media.new2 = { timestamp: "2026-12-03T09:00:00+0000", media_type: "VIDEO" };
+
+  await comment("old1", "TEST-LCL");
+  assert.equal(calls.length, 0, "a reel published before the rule is not the next one");
+
+  await comment("new1", "TEST-LCL");
+  assert.equal((calls[0][3] as { payload: string }).payload, "GET:gaaaaaaaa");
+  assert.equal(rules.gaaaaaaaa.boundMediaId, "new1");
+  await tap("GET:gaaaaaaaa");
+  assert.equal(calls[1][2], "Voilà : https://lecadranlibre.com");
+
+  calls.length = 0;
+  await comment("new1", "TEST-LCL", undefined, "user2");
+  assert.equal(calls.length, 1, "still covers its reel");
+  calls.length = 0;
+  await comment("new2", "TEST-LCL", undefined, "user3");
+  assert.equal(calls.length, 0, "the reel after the next one is not covered");
+});
+
+test("next-reel rule: if another reel already won the attachment, the comment falls back to other rules", async () => {
+  rules.gaaaaaaaa = rule({ scope: "next", createdAt: RULE_CREATED, linkMessage: "next" });
+  rules.gbbbbbbbb = rule({ scope: "all", createdAt: RULE_CREATED, linkMessage: "all" });
+  bound.gaaaaaaaa = "new1"; // attached by a concurrent comment, not yet visible in the rule we read
+  media.new2 = { timestamp: "2026-12-03T09:00:00+0000", media_type: "VIDEO" };
+  await comment("new2", "TEST-LCL");
+  assert.equal((calls[0][3] as { payload: string }).payload, "GET:gbbbbbbbb");
 });

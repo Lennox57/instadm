@@ -25,17 +25,25 @@ export default async function AutomationPage({ params }: PageProps<"/automations
     <>
       <header className="page-head">
         <div className="video-cell">
-          {!global && <Thumb media={media} size={60} />}
+          {(!global || media) && <Thumb media={media} size={60} />}
           <div>
             <div className="crumbs">
               <Link href="/automations">Règles</Link> / {existing ? "Modifier" : "Nouvelle"}
             </div>
             <h1>
               {global
-                ? rule?.scope === "future" ? "Tous mes futurs reels" : "Tous mes reels"
+                ? rule?.scope === "next"
+                  ? media ? `Prochain reel : reel du ${fmtDate(media.timestamp)}` : "Mon prochain reel"
+                  : rule?.scope === "future" ? "Tous mes futurs reels" : "Tous mes reels"
                 : media ? `Reel du ${fmtDate(media.timestamp)}` : `Reel ${key}`}
             </h1>
             {rule && <ScopeBadge rule={rule} />}
+            {global && media && (
+              <a href={media.permalink} target="_blank" rel="noreferrer" className="item-sub">
+                {" "}Voir sur Instagram <Icon name="external" size={12} />
+              </a>
+            )}
+            {global && rule?.scope === "next" && !media && <div className="item-sub">En attente de ton prochain reel</div>}
             {media && (
               <a href={media.permalink} target="_blank" rel="noreferrer" className="item-sub">
                 Voir sur Instagram <Icon name="external" size={12} />
@@ -65,7 +73,7 @@ export default async function AutomationPage({ params }: PageProps<"/automations
         <div className="panel-head">
           <h2>{existing ? "Réglages" : "Configurer le DM"}</h2>
         </div>
-        <RuleForm ruleKey={rule ? key : undefined} mediaId={mediaId} rule={rule ?? { ...DEFAULT_RULE, scope: "reel" }} username={account.username} />
+        <RuleForm ruleKey={rule ? key : undefined} mediaId={mediaId} rule={rule ?? { ...DEFAULT_RULE, scope: "reel" }} username={account.username} boundMedia={global ? media : undefined} />
       </section>
 
       {rule && <VariantStats dmMessages={rule.dmMessages} publicReplies={rule.publicReplies} events={events} />}
