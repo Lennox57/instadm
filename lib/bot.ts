@@ -1,11 +1,11 @@
 import { followsMe, replyToComment, sendDM, sendLinkButton, sendPrivateReply } from "./ig";
 import { mediaInfo } from "./media";
 import { bindNextRule, clearPending, firstTime, getAccount, getPending, getRule, getRules, logEvent, setPending, type Account, type Rule } from "./store";
-import { DEFAULT_LINK_BUTTON, firstDmText, isRuleKey, linkAsText, matchesKeyword, pickGlobalRule, pickVariant, ruleScope, variantId, type DmEvent, type DmStatus } from "./util";
+import { DEFAULT_LINK_BUTTON, DEFAULT_OPT_IN_BUTTON, firstDmText, isRuleKey, linkAsText, matchesKeyword, pickGlobalRule, pickVariant, ruleScope, variantId, type DmEvent, type DmStatus } from "./util";
 
 // Quick-reply titles are cut at 20 characters. Payload = "GET:<rule key>" (the media id for a one-reel rule, so
 // buttons sent before global rules existed still work).
-const linkButton = (key: string) => ({ content_type: "text" as const, title: "Envoie-moi le lien 🔗", payload: `GET:${key}` });
+const linkButton = (key: string, title?: string) => ({ content_type: "text" as const, title: title?.trim() || DEFAULT_OPT_IN_BUTTON, payload: `GET:${key}` });
 const followedButton = (key: string) => ({ content_type: "text" as const, title: "Je suis abonné ✅", payload: `GET:${key}` });
 // If Instagram refuses the button on the private reply, the plain-text retry asks for a reply instead.
 const replyHint = "Réponds à ce message pour recevoir le lien 🔗";
@@ -58,7 +58,7 @@ async function findRule(mediaId: string, text: string): Promise<[key: string, ru
   }
 }
 
-/** Step 1: someone comments on an automated reel -> one private-reply DM (greeting only) + "Envoie-moi le lien 🔗". */
+/** Step 1: someone comments on an automated reel -> one private-reply DM (greeting only) + the opt-in button. */
 async function onComment(account: Account, v: CommentValue) {
   const commentId = v.id ?? v.comment_id; // Meta's examples use either key depending on login type
   const mediaId = v.media?.id;
@@ -82,7 +82,7 @@ async function onComment(account: Account, v: CommentValue) {
   const text = firstDmText(dmMessage, v.from?.username ?? "toi");
   try {
     await setPending(from, key);
-    const sent = await sendPrivateReply(account.igId, commentId, text, linkButton(key), [text, replyHint].filter(Boolean).join("\n\n"));
+    const sent = await sendPrivateReply(account.igId, commentId, text, linkButton(key, rule.optInButtonText), [text, replyHint].filter(Boolean).join("\n\n"));
     console.log(`Private reply ${sent === "button" ? "with button" : "as text (button refused)"} sent for comment ${commentId}, rule ${key}`);
   } catch (err) {
     await log("failed");
@@ -105,7 +105,7 @@ async function onComment(account: Account, v: CommentValue) {
 }
 
 /**
- * Step 2: they tap "Envoie-moi le lien 🔗" (their explicit opt-in) or reply anything while a link is pending
+ * Step 2: they tap the opt-in button (their explicit opt-in) or reply anything while a link is pending
  * -> follow check if the rule asks for it -> the link message, or "follow first" with a "Je suis abonné ✅" button.
  * No tap, no reply: no second DM.
  */

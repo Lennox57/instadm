@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { getInstagramAccount, resetPageToken, subscribeWebhooks } from "@/lib/ig";
 import { clearSession, isLoggedIn, setSession } from "@/lib/session";
-import { DEFAULT_LINK_BUTTON, LINK_BUTTON_MAX, LINK_TEXT_MAX, RULE_SCOPES, cleanVariants, isHttpUrl, isGlobalKey, isRuleKey, ruleScope, type RuleScope } from "@/lib/util";
+import { DEFAULT_LINK_BUTTON, LINK_BUTTON_MAX, LINK_TEXT_MAX, QUICK_REPLY_MAX, RULE_SCOPES, charCount, cleanVariants, isHttpUrl, isGlobalKey, isRuleKey, ruleScope, type RuleScope } from "@/lib/util";
 import { clearVideoCache, deleteRule, getRule, setAccount, setRule, unbindNextRule } from "@/lib/store";
 
 // Instagram rejects DM text over 1000 characters.
@@ -68,9 +68,10 @@ export async function saveRule(_prev: FormState, f: FormData): Promise<FormState
     enabled: f.get("enabled") === "on",
     keywords: text(f, "keywords", 200),
     dmMessages: cleanVariants(f.getAll("dmMessages"), 1000),
+    optInButtonText: text(f, "optInButtonText", 80) || undefined,
     linkMessage: text(f, "linkMessage"),
     linkUrl: text(f, "linkUrl", 2000) || undefined,
-    linkButtonText: text(f, "linkButtonText", LINK_BUTTON_MAX) || undefined,
+    linkButtonText: text(f, "linkButtonText", 80) || undefined,
     followGate: f.get("followGate") === "on",
     followText: text(f, "followText"),
     publicReplies: cleanVariants(f.getAll("publicReplies"), 1000),
@@ -82,6 +83,10 @@ export async function saveRule(_prev: FormState, f: FormData): Promise<FormState
     boundMediaId: scope === "next" ? previous?.boundMediaId : undefined,
   };
   if (rule.enabled && (!rule.dmMessages.length || !rule.linkMessage)) return { error: "Remplis le premier DM et le message avec le lien" };
+  if (rule.optInButtonText && charCount(rule.optInButtonText) > QUICK_REPLY_MAX)
+    return { error: `Le texte du bouton du premier DM est limité à ${QUICK_REPLY_MAX} caractères` };
+  if (rule.linkButtonText && charCount(rule.linkButtonText) > LINK_BUTTON_MAX)
+    return { error: `Le texte du bouton lien est limité à ${LINK_BUTTON_MAX} caractères` };
   if (rule.linkUrl && !isHttpUrl(rule.linkUrl)) return { error: "Le lien du bouton doit être une adresse complète, ex. https://lecadranlibre.com" };
   if (rule.linkUrl && rule.linkMessage.length > LINK_TEXT_MAX) return { error: `Avec un bouton, le message avec le lien est limité à ${LINK_TEXT_MAX} caractères` };
   if (rule.linkUrl && !rule.linkButtonText) rule.linkButtonText = DEFAULT_LINK_BUTTON;

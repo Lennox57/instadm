@@ -17,6 +17,7 @@ export type Rule = {
   enabled: boolean;
   keywords: string; // comma-separated, empty = any comment
   dmMessages: string[]; // 1-10 variants of the first DM (reply to the comment); one is picked at random per comment
+  optInButtonText?: string; // the button under the first DM; missing = DEFAULT_OPT_IN_BUTTON
   linkMessage: string; // the promised link / repo / code; with a link button, the text above the button
   // Optional "open website" button under the link message (2nd DM). Missing on older rules = plain text.
   linkUrl?: string;
@@ -36,7 +37,7 @@ export const setAccount = (a: Account) => redis.set("account", a);
 export const DEFAULT_RULE: Rule = {
   enabled: true,
   keywords: "",
-  // The first DM only carries the greeting and the "Envoie-moi le lien 🔗" button; the link follows the tap.
+  // The first DM only carries the greeting and the opt-in button; the link follows the tap.
   dmMessages: [
     "Salut {username} ! Merci pour ton commentaire 🙌 Tu veux recevoir le lien ? Appuie sur le bouton 👇",
     "Hello {username} 👋 Merci d'avoir commenté ! Je t'envoie le lien ? Appuie juste en dessous 👇",

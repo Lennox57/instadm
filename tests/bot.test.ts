@@ -214,3 +214,11 @@ test("next-reel rule: if another reel already won the attachment, the comment fa
   await comment("new2", "TEST-LCL");
   assert.equal((calls[0][3] as { payload: string }).payload, "GET:gbbbbbbbb");
 });
+
+test("custom opt-in button text under the first DM; the tap still sends the link", async () => {
+  rules["111"] = rule({ optInButtonText: "Oui je le veux 🙌" });
+  await comment("111", "TEST-LCL");
+  assert.deepEqual(calls[0][3], { content_type: "text", title: "Oui je le veux 🙌", payload: "GET:111" });
+  await tap("GET:111");
+  assert.equal(calls[1][2], "Voilà : https://lecadranlibre.com");
+});

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { change, freshCount, cleanVariants, daily, firstDmText, isHttpUrl, linkAsText, isRuleKey, pickGlobalRule, matchesKeyword, migrateRule, pickVariant, summarize, readSigned, signValue, variantId, variantStats, verifySignature } from "../lib/util.ts";
+import { change, freshCount, cleanVariants, charCount, daily, firstDmText, isHttpUrl, linkAsText, isRuleKey, pickGlobalRule, matchesKeyword, migrateRule, pickVariant, summarize, readSigned, signValue, variantId, variantStats, verifySignature } from "../lib/util.ts";
 
 test("keywords", () => {
   assert.ok(matchesKeyword("anything", ""));
@@ -194,4 +194,9 @@ test("next-reel rule: any reel after it until attached, then only that reel; it 
   // Even if an "all reels" rule is older, the next-reel rule prepared for this reel wins.
   const all = { ...base, scope: "all" as const, createdAt: created - 1000 };
   assert.equal(pickGlobalRule([["gbbbbbbbb", all], ["gaaaaaaaa", waiting]], next, "x")?.[0], "gaaaaaaaa");
+});
+
+test("button texts are counted in characters, an emoji is one", () => {
+  assert.equal(charCount("Envoie-moi le lien 🔗"), 20);
+  assert.equal(charCount(""), 0);
 });

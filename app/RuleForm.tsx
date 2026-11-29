@@ -8,7 +8,7 @@ import { Thumb, fmtDate } from "./ui";
 import { VariantList } from "./VariantList";
 import type { Media } from "@/lib/ig";
 import type { Rule } from "@/lib/store";
-import { DEFAULT_LINK_BUTTON, LINK_BUTTON_MAX, LINK_TEXT_MAX, ruleScope, type RuleScope } from "@/lib/util";
+import { DEFAULT_LINK_BUTTON, DEFAULT_OPT_IN_BUTTON, LINK_BUTTON_MAX, LINK_TEXT_MAX, QUICK_REPLY_MAX, charCount, ruleScope, type RuleScope } from "@/lib/util";
 
 /**
  * Create or edit a rule. `ruleKey` = the rule being edited (none = new). `mediaId` = the reel of a one-reel rule.
@@ -106,10 +106,25 @@ export function RuleForm({
             <VariantList
               name="dmMessages"
               legend="Premier DM"
-              hint={"Envoyé avec le bouton « Envoie-moi le lien 🔗 », sans le lien. {username} est remplacé par son pseudo."}
+              hint={"Envoyé avec le bouton ci-dessous, sans le lien. {username} est remplacé par son pseudo."}
               values={rule.dmMessages}
               onChange={(dmMessages) => setDraft((d) => ({ ...d, dmMessages }))}
             />
+
+            <label>
+              Bouton du premier DM{" "}
+              <span className="hint">
+                Le texte du bouton. La personne appuie dessus pour recevoir le lien. {QUICK_REPLY_MAX} caractères max (
+                {charCount(draft.optInButtonText ?? "")}/{QUICK_REPLY_MAX}).
+              </span>
+              <input
+                name="optInButtonText"
+                defaultValue={rule.optInButtonText ?? ""}
+                onChange={set("optInButtonText")}
+                placeholder={DEFAULT_OPT_IN_BUTTON}
+                aria-invalid={charCount(draft.optInButtonText ?? "") > QUICK_REPLY_MAX}
+              />
+            </label>
 
             <label>
               Message avec le lien <span className="hint">Envoyé dans un 2e DM, seulement quand la personne appuie sur le bouton.</span>
@@ -191,6 +206,7 @@ function Preview({ rule, username }: { rule: Rule; username: string }) {
   const variants = Math.max(dms.length, replies.length, 1);
   const greeting = (dms[n % Math.max(dms.length, 1)] ?? "").replaceAll("{username}", name);
   const publicReply = replies[n % Math.max(replies.length, 1)];
+  const optIn = rule.optInButtonText?.trim() || DEFAULT_OPT_IN_BUTTON;
   const link = rule.linkMessage.trim() || (rule.linkUrl?.trim() ? "Ton message apparaît ici" : "Ton lien apparaît ici");
   const keyword = rule.keywords.split(",")[0]?.trim() || "le lien stp 🙏";
 
@@ -207,9 +223,9 @@ function Preview({ rule, username }: { rule: Rule; username: string }) {
       <div className="phone-note">@{name} a commenté « {keyword} » sur ton reel</div>
       {publicReply && <div className="phone-note">Tu as répondu publiquement : « {publicReply} »</div>}
       <div className="msg them">{greeting || "Ton premier DM apparaît ici"}</div>
-      <span className="quick">Envoie-moi le lien 🔗</span>
+      <span className="quick">{optIn}</span>
       <div className="phone-note">si la personne appuie sur le bouton</div>
-      <div className="msg me">Envoie-moi le lien 🔗</div>
+      <div className="msg me">{optIn}</div>
       {rule.followGate && (
         <>
           <div className="msg them">{rule.followText}</div>

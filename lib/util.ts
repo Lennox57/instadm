@@ -42,6 +42,13 @@ export function matchesKeyword(text: string, keywords: string) {
  */
 export const firstDmText = (dmMessage: string, username: string) => dmMessage.replaceAll("{username}", username).trim().slice(0, 1000);
 
+// ─── Opt-in button ───────────────────────────────────────────────────────
+// The quick reply under the first DM. Its text is the rule's choice; Instagram cuts quick-reply titles at 20 characters.
+export const DEFAULT_OPT_IN_BUTTON = "Envoie-moi le lien 🔗";
+export const QUICK_REPLY_MAX = 20;
+/** Characters as people count them (an emoji is one), for the 20-character button limits. */
+export const charCount = (s: string) => [...s].length;
+
 // ─── Link button ─────────────────────────────────────────────────────────
 // The 2nd DM can carry an "open website" button (Instagram button template): up to 640 characters of text and a
 // button title of up to 20 characters.
