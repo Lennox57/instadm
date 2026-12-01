@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DM_VARIANTS, dmPool } from "../lib/dmVariants.ts";
-import { blackoutResume, inBlackout, isHardened, nextSendAt, randomDelayMs } from "../lib/hardened.ts";
+import { blackoutResume, inBlackout, isHardened, nextSendAt, randomDelayMs, tooManyForbidden } from "../lib/hardened.ts";
 
 test("flag: only exactly 1 turns the protections on", () => {
   for (const [v, on] of [["1", true], ["0", false], ["true", false], ["", false]] as const) {
@@ -67,4 +67,13 @@ test("a rule's single message is completed to 5; 3 or more of its own are kept a
   assert.equal(dmPool([DM_VARIANTS[0]]).length, 5, "no duplicate");
   assert.deepEqual(dmPool(["a", " b ", "c", ""]), ["a", "b", "c"]);
   assert.equal(dmPool([]).length, 5);
+});
+
+test("403 rate: strictly more than 5%", () => {
+  assert.equal(tooManyForbidden(0, 0), false);
+  assert.equal(tooManyForbidden(20, 1), false, "exactly 5%");
+  assert.equal(tooManyForbidden(19, 1), true);
+  assert.equal(tooManyForbidden(1, 1), true);
+  assert.equal(tooManyForbidden(100, 5), false);
+  assert.equal(tooManyForbidden(100, 6), true);
 });

@@ -292,6 +292,8 @@ app/
     automations/[mediaId]/    Settings + live DM preview + commenters + CSV export
   login/                      Password login
   api/webhook/route.ts        Meta webhook: verification (GET) + events (POST, signed)
+  api/jobs/send/              Delayed sends, called by QStash (signed)
+  api/admin/kill/             Kill switch (ADMIN_SECRET)
   api/export/[mediaId]/       CSV export (login required)
   actions.ts                  Server actions: login, connect, save/pause/delete automation
   RuleForm.tsx                Automation editor with the phone preview
@@ -302,6 +304,9 @@ lib/
   store.ts                    Redis: account, automations, events, de-duplication
   util.ts                     Pure helpers: keywords, signatures, analytics (unit-tested)
   session.ts                  Signed session cookie
+  hardened.ts, dmVariants.ts  Protections: delay, blackout, limits, variants (pure, unit-tested)
+  queue.ts                    Delayed sends through QStash
+  guard.ts, alerts.ts         Kill switch, 403 monitoring, Sentry alerts
 tests/util.test.ts            Unit tests (node --test)
 tests/bot.test.ts             Webhook flows with Meta and Redis mocked
 ```
@@ -316,6 +321,10 @@ tests/bot.test.ts             Webhook flows with Meta and Redis mocked
 | `events:<rule key>` | The last 1,000 comments/DMs for that rule (for analytics), at most 30 days old |
 | `pending:<user>` | Which rule a commenter is waiting on (expires in 7 days) |
 | `media_info:<id>` | Publication date and type of a commented media, for "future reels" rules (expires in 30 days) |
+| `job:<id>` | A delayed send waiting for its time (hardened; expires in 24 hours) |
+| `dm_sent:<igId>` | Times of the DMs of the last 24 hours (hardened) |
+| `send_outcomes:all`, `send_outcomes:403` | Sends of the last hour and those refused with a 403 (hardened) |
+| `simplechat:kill` | `1` = nothing is sent (hardened) |
 | `seen:<id>` | De-duplication of webhook deliveries (expires in 7 days) |
 
 ---
@@ -344,6 +353,7 @@ Off by default. `SIMPLECHAT_HARDENED=1` turns all of them on; redeploy after cha
   ```bash
   curl -X POST https://your-app.vercel.app/api/admin/kill -H "Authorization: Bearer $ADMIN_SECRET" -d '{"on": true}'   # false to resume, no body to toggle
   ```
+- **403 monitoring:** if more than 5% of the sends of the last hour were refused by Meta with a 403, a critical Sentry alert (level `fatal`, tag `severity: critical`) is raised and the kill switch turns on until you turn it off. There is no minimum number of sends: below 20 sends in the hour, a single 403 is enough.
 
 ---
 

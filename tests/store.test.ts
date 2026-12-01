@@ -20,7 +20,14 @@ const ops = {
 const kv: Record<string, unknown> = {};
 class FakeRedis {
   get = async (k: string) => kv[k] ?? null;
-  del = async (k: string) => Number(delete kv[k]);
+  del = async (...keys: string[]) => {
+    const had = keys.filter((k) => k in kv || k in zsets).length;
+    for (const k of keys) {
+      delete kv[k];
+      delete zsets[k];
+    }
+    return had;
+  };
   // Upstash parses values as JSON on the way out: "1" comes back as the number 1.
   set = async (k: string, v: string, o?: { get?: boolean }) => {
     const before = kv[k] ?? null;
@@ -36,7 +43,7 @@ class FakeRedis {
   }
 }
 mock.module("@upstash/redis", { namedExports: { Redis: FakeRedis } });
-const { getKill, setKill, takeDmSlot } = await import("../lib/store.ts");
+const { getKill, recordSend, setKill, takeDmSlot } = await import("../lib/store.ts");
 
 const T = Date.parse("2026-12-01T11:00:00Z");
 const HOUR = 3_600_000;
@@ -81,4 +88,12 @@ test("kill switch", async () => {
   assert.equal(await getKill(), false);
   kv["simplechat:kill"] = 0; // set to 0 by hand
   assert.equal(await getKill(), false);
+});
+
+test("403 window slides over 1 hour and restarts when the kill switch is turned off", async () => {
+  assert.deepEqual(await recordSend(true, T), { sends: 1, forbidden: 1 });
+  assert.deepEqual(await recordSend(false, T + 1), { sends: 2, forbidden: 1 });
+  assert.deepEqual(await recordSend(false, T + HOUR), { sends: 2, forbidden: 0 });
+  await setKill(false);
+  assert.deepEqual(await recordSend(true, T + HOUR + 1), { sends: 1, forbidden: 1 });
 });

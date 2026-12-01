@@ -182,12 +182,28 @@ export async function takeDmSlot(igId: string, { force = false, now = Date.now()
   return full;
 }
 
+// Sends to Meta over the last hour, and those refused with a 403.
+const SENDS = "send_outcomes:all";
+const FORBIDDEN = "send_outcomes:403";
+
+/** Records one send and returns the totals over the last hour, this one included. */
+export async function recordSend(forbidden: boolean, now = Date.now()) {
+  const entry = { score: now, member: randomUUID() };
+  const p = redis.multi();
+  p.zadd(SENDS, entry);
+  if (forbidden) p.zadd(FORBIDDEN, entry);
+  for (const key of [SENDS, FORBIDDEN]) p.zremrangebyscore(key, 0, now - HOUR_MS).pexpire(key, HOUR_MS);
+  const r = (await p.zcard(SENDS).zcard(FORBIDDEN).exec()) as number[];
+  return { sends: r[r.length - 2], forbidden: r[r.length - 1] };
+}
+
 // Kill switch: "1" = nothing is sent. Can also be set by hand in the Upstash console.
 const KILL = "simplechat:kill";
 export const getKill = async () => String(await redis.get(KILL)) === "1";
 /** Returns whether it was already on. */
 export async function setKill(on: boolean) {
-  if (!on) return (await redis.del(KILL)) > 0;
+  // Resuming starts a fresh 403 window: the refusals that stopped sending must not stop it again on their own.
+  if (!on) return (await redis.del(KILL, SENDS, FORBIDDEN)) > 0;
   return String(await redis.set(KILL, "1", { get: true })) === "1";
 }
 

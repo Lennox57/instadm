@@ -3,7 +3,7 @@
 // IG_ACCESS_TOKEN may be either that Page token or a user token (Facebook Login for Business). For a user token
 // we look up /me/accounts and swap in the token of the first Page that has a linked Instagram account.
 import { createHash } from "node:crypto";
-import { guardedSend } from "./guard";
+import { guardedSend, MetaError } from "./guard";
 import { clearCachedPageToken, getCachedPageToken, setCachedPageToken } from "./store";
 
 const GRAPH = "https://graph.facebook.com/v27.0";
@@ -15,7 +15,7 @@ async function rawCall<T>(path: string, token: string, init?: RequestInit): Prom
   const res = await fetch(`${GRAPH}${path}${sep}access_token=${encodeURIComponent(token)}`, init);
   if (timing) console.log(`[meta] ${init?.method ?? "GET"} ${path.split("?")[0]} ${res.status} ${Math.round(performance.now() - t)}ms`);
   const body = await res.json().catch(() => ({}));
-  if (!res.ok || body.error) throw new Error(`Instagram API ${res.status}: ${JSON.stringify(body.error ?? body)}`);
+  if (!res.ok || body.error) throw new MetaError(res.status, `Instagram API ${res.status}: ${JSON.stringify(body.error ?? body)}`);
   return body as T;
 }
 
@@ -113,7 +113,7 @@ export async function listVideos(igId: string) {
   return out;
 }
 
-/** A call that sends something (DM or public reply): goes through the kill switch. */
+/** A call that sends something (DM or public reply): goes through the kill switch and the 403 monitoring. */
 const send = (path: string, init: RequestInit) => guardedSend(() => call(path, init));
 
 type QuickReply = { content_type: "text"; title: string; payload: string };
