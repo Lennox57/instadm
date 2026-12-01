@@ -12,3 +12,7 @@ export const randomDelayMs = (rand = Math.random) => Math.round(DELAY_MIN_MS + r
 
 /** When a private reply decided at `now` goes out. */
 export const nextSendAt = (now: number, rand = Math.random) => now + randomDelayMs(rand);
+
+// ─── Rate limit per sending account (sliding windows) ────────────────────
+export const MAX_DMS_PER_HOUR = 8;
+export const MAX_DMS_PER_DAY = 50;

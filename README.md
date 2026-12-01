@@ -336,6 +336,7 @@ tests/bot.test.ts             Webhook flows with Meta and Redis mocked
 Off by default. `SIMPLECHAT_HARDENED=1` turns all of them on; redeploy after changing it. They need **Upstash QStash** (`QSTASH_*`, see `.env.example`): without it, nothing is sent and comments are recorded as *Failed*.
 
 - **Random delay:** each private reply goes out 45 to 180 seconds after the comment. The commenter's row shows *Programmé* until then. A rule paused or deleted meanwhile sends nothing. The job waits in Redis (`job:<id>`, 24 hours at most); QStash only receives its id.
+- **DM limits:** at most 8 DMs per hour and 50 per 24 hours (sliding windows, `dm_sent:<igId>`). Past that, the private reply is dropped, not retried, and the row shows *Non envoyé (protection)*. DMs people ask for by tapping the button count too but are always sent.
 
 ---
 

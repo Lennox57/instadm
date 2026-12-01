@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { Redis } from "@upstash/redis";
+import { MAX_DMS_PER_DAY, MAX_DMS_PER_HOUR } from "./hardened";
 import type { Media } from "./ig";
 import { freshCount, migrateRule, type DmEvent, type RuleScope } from "./util";
 
@@ -151,6 +153,32 @@ export type SendJob = { type: "comment"; key: string; commentId: string; mediaId
 export const saveJob = (id: string, job: SendJob) => redis.set(`job:${id}`, job, { ex: 24 * 60 * 60 });
 export const takeJob = (id: string) => redis.getdel<SendJob>(`job:${id}`);
 export const deleteJob = (id: string) => redis.del(`job:${id}`);
+
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+/**
+ * Takes one DM slot in the account's sliding windows (last hour, last 24 hours). Null = taken; otherwise the limit
+ * that is full, and nothing was taken. The slot is added before counting, so concurrent sends can't exceed a limit
+ * together (at worst they refuse each other). `force` always takes the slot: a link someone asked for counts but
+ * is never refused.
+ */
+export async function takeDmSlot(igId: string, { force = false, now = Date.now() } = {}): Promise<"hour" | "day" | null> {
+  const key = `dm_sent:${igId}`;
+  const slot = randomUUID();
+  const [, , day, hour] = (await redis
+    .multi()
+    .zremrangebyscore(key, 0, now - DAY_MS)
+    .zadd(key, { score: now, member: slot })
+    .zcard(key)
+    .zcount(key, now - HOUR_MS + 1, "+inf")
+    .pexpire(key, DAY_MS)
+    .exec()) as number[];
+  const full = day > MAX_DMS_PER_DAY ? "day" : hour > MAX_DMS_PER_HOUR ? "hour" : null;
+  if (!full || force) return null;
+  await redis.zrem(key, slot);
+  return full;
+}
 
 /** True the first time an id is seen (Meta can redeliver webhooks). */
 export const firstTime = async (id: string) => (await redis.set(`seen:${id}`, 1, { nx: true, ex: WEEK })) === "OK";

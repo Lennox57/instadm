@@ -16,6 +16,8 @@ let linkButtonRefused = false;
 let jobs: Record<string, object> = {};
 let scheduled: { id: string; dueAt: number }[] = [];
 let queueDown = false;
+let slotFull: "hour" | "day" | null = null;
+let slots: boolean[] = []; // one entry per DM slot requested: was it forced?
 
 const record = (name: string) => async (...args: unknown[]) => void calls.push([name, ...args]);
 
@@ -55,6 +57,10 @@ mock.module("../lib/store.ts", {
     getRules: async () => rules,
     logEvent: async (k: string, e: { status: string }) => void (events[k] ??= []).push(e),
     firstTime: async (id: string) => (seen.has(id) ? false : (seen.add(id), true)),
+    takeDmSlot: async (_igId: string, { force = false } = {}) => {
+      slots.push(force);
+      return force ? null : slotFull;
+    },
     takeJob: async (id: string) => {
       const job = jobs[id] ?? null;
       delete jobs[id];
@@ -105,6 +111,8 @@ beforeEach(() => {
   jobs = {};
   scheduled = [];
   queueDown = false;
+  slotFull = null;
+  slots = [];
   delete process.env.SIMPLECHAT_HARDENED;
 });
 
@@ -295,4 +303,34 @@ test("hardened: scheduling failure is recorded as failed, not sent without delay
   await comment("111", "TEST-LCL");
   assert.equal(calls.length, 0);
   assert.deepEqual(events["111"].map((e) => e.status), ["failed"]);
+});
+
+test("hardened: limit reached -> warning, skipped, no public reply, no retry", async (t) => {
+  harden(t);
+  const warn = t.mock.method(console, "warn", () => {});
+  rules["111"] = rule({ publicReplies: ["Regarde tes DM"] });
+  slotFull = "hour";
+  await comment("111", "TEST-LCL");
+  await runJob("job0");
+  assert.equal(calls.length, 0);
+  assert.equal(scheduled.length, 1);
+  assert.equal(pending.user1, undefined);
+  assert.match(String(warn.mock.calls[0].arguments[0]), /limit per hour/);
+  assert.deepEqual(events["111"].map((e) => e.status), ["queued", "skipped"]);
+});
+
+test("hardened: a requested link counts in the limits but still goes out when they are full", async (t) => {
+  harden(t);
+  rules["111"] = rule();
+  slotFull = "day";
+  await tap("GET:111");
+  assert.equal(calls[0][0], "dm");
+  assert.deepEqual(slots, [true]);
+});
+
+test("flag off: no DM slot is taken", async () => {
+  rules["111"] = rule();
+  await comment("111", "TEST-LCL");
+  await tap("GET:111");
+  assert.deepEqual(slots, []);
 });

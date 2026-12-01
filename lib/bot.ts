@@ -2,7 +2,7 @@ import { followsMe, replyToComment, sendDM, sendLinkButton, sendPrivateReply } f
 import { isHardened, nextSendAt } from "./hardened";
 import { mediaInfo } from "./media";
 import { enqueue } from "./queue";
-import { bindNextRule, clearPending, firstTime, getAccount, getPending, getRule, getRules, logEvent, setPending, takeJob, type Account, type Rule, type SendJob } from "./store";
+import { bindNextRule, clearPending, firstTime, getAccount, getPending, getRule, getRules, logEvent, setPending, takeDmSlot, takeJob, type Account, type Rule, type SendJob } from "./store";
 import { DEFAULT_LINK_BUTTON, DEFAULT_OPT_IN_BUTTON, firstDmText, isRuleKey, linkAsText, matchesKeyword, pickGlobalRule, pickVariant, ruleScope, variantId, type DmEvent, type DmStatus } from "./util";
 
 // Quick-reply titles are cut at 20 characters. Payload = "GET:<rule key>" (the media id for a one-reel rule, so
@@ -98,6 +98,14 @@ type Target = Omit<SendJob, "type">;
 
 /** The private reply to a comment, then the public reply under it. */
 async function sendFirstDm(account: Account, rule: Rule, { key, commentId, from, username }: Target, log: LogStatus) {
+  if (isHardened()) {
+    const full = await takeDmSlot(account.igId);
+    if (full) {
+      console.warn(`Private reply skipped for comment ${commentId}: DM limit per ${full} reached for account ${account.igId}`);
+      return log("skipped"); // not retried
+    }
+  }
+
   // One variant of each message, picked uniformly at random per comment. The link waits for the tap (step 2).
   const dmMessage = pickVariant(rule.dmMessages) ?? "";
   const text = firstDmText(dmMessage, username ?? "toi");
@@ -177,12 +185,15 @@ async function onMessage(account: Account, e: MessagingEvent) {
       console.error("Follow check failed, sending link anyway:", err);
     }
     if (!follows) {
+      if (isHardened()) await takeDmSlot(account.igId, { force: true });
       await sendDM(account.igId, sender, rule.followText, [followedButton(key)]);
       await logEvent(key, { at: Date.now(), igsid: sender, status: "follow_asked" });
       return console.log("Sent follow-first message");
     }
   }
 
+  // Asked for by the person: counts in the DM limits, but is never held back by them.
+  if (isHardened()) await takeDmSlot(account.igId, { force: true });
   await sendLink(account, sender, rule);
   await clearPending(sender);
   await logEvent(key, { at: Date.now(), igsid: sender, status: "link_sent" });
