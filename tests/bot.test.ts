@@ -16,6 +16,7 @@ let linkButtonRefused = false;
 let jobs: Record<string, object> = {};
 let scheduled: { id: string; dueAt: number }[] = [];
 let queueDown = false;
+let kill = false;
 let slotFull: "hour" | "day" | null = null;
 let slots: boolean[] = []; // one entry per DM slot requested: was it forced?
 
@@ -78,6 +79,9 @@ mock.module("../lib/store.ts", {
 });
 mock.module("../lib/media.ts", { namedExports: { mediaInfo: async (id: string) => media[id] ?? null } });
 
+mock.module("../lib/guard.ts", {
+  namedExports: { killed: async () => process.env.SIMPLECHAT_HARDENED === "1" && kill, SendBlocked: class extends Error {} },
+});
 mock.module("../lib/queue.ts", {
   namedExports: {
     enqueue: async (job: object, dueAt: number) => {
@@ -111,6 +115,7 @@ beforeEach(() => {
   jobs = {};
   scheduled = [];
   queueDown = false;
+  kill = false;
   slotFull = null;
   slots = [];
   delete process.env.SIMPLECHAT_HARDENED;
@@ -383,12 +388,31 @@ test("hardened: the first DM is drawn from the rule's message and the shared var
   harden(t);
   rules["111"] = rule();
   const texts = new Set<string>();
-  for (const r of [0, 0.25, 0.45, 0.65, 0.85]) {
-    t.mock.method(Math, "random", () => r);
+  let r = 0;
+  t.mock.method(Math, "random", () => r);
+  for (r of [0, 0.25, 0.45, 0.65, 0.85]) {
     await comment("111", "TEST-LCL", `c-${r}`);
     await runJob(scheduled.at(-1)!.id);
     texts.add(calls.at(-1)![2] as string);
   }
   assert.equal(texts.size, 5);
   assert.ok(texts.has("Hello amy, tu veux le lien ?"));
+});
+
+test("hardened: kill switch -> no scheduling, no queued send, no link, no slot taken", async (t) => {
+  harden(t);
+  rules["111"] = rule({ publicReplies: ["Regarde tes DM"] });
+  await comment("111", "TEST-LCL"); // queued before the switch
+  kill = true;
+  await runJob("job0");
+  await comment("111", "TEST-LCL", undefined, "user2");
+  pending.user3 = "111";
+  await tap("GET:111", "user3");
+  assert.equal(calls.length, 0);
+  assert.equal(scheduled.length, 1);
+  assert.deepEqual(slots, []);
+  assert.deepEqual(events["111"].map((e) => e.status), ["queued", "skipped", "skipped"]);
+  kill = false;
+  await tap("GET:111", "user3");
+  assert.equal(calls.length, 1, "they can tap again");
 });

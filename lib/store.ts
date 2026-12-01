@@ -182,5 +182,14 @@ export async function takeDmSlot(igId: string, { force = false, now = Date.now()
   return full;
 }
 
+// Kill switch: "1" = nothing is sent. Can also be set by hand in the Upstash console.
+const KILL = "simplechat:kill";
+export const getKill = async () => String(await redis.get(KILL)) === "1";
+/** Returns whether it was already on. */
+export async function setKill(on: boolean) {
+  if (!on) return (await redis.del(KILL)) > 0;
+  return String(await redis.set(KILL, "1", { get: true })) === "1";
+}
+
 /** True the first time an id is seen (Meta can redeliver webhooks). */
 export const firstTime = async (id: string) => (await redis.set(`seen:${id}`, 1, { nx: true, ex: WEEK })) === "OK";

@@ -339,6 +339,11 @@ Off by default. `SIMPLECHAT_HARDENED=1` turns all of them on; redeploy after cha
 - **DM limits:** at most 8 DMs per hour and 50 per 24 hours (sliding windows, `dm_sent:<igId>`). Past that, the private reply is dropped, not retried, and the row shows *Non envoyé (protection)*. DMs people ask for by tapping the button count too but are always sent.
 - **Night blackout:** nothing goes out between 02:00 and 07:00 Paris time. Comments and button taps received meanwhile are stored and answered from 07:01, each with its random delay. The DM limits still apply then: past 8 DMs in the hour, the other night comments are dropped.
 - **Message variants:** the first DM is drawn at random from the rule's own messages if it has 3 or more; otherwise they are completed up to 5 with the generic ones in `lib/dmVariants.ts`.
+- **Kill switch:** Redis key `simplechat:kill` = `1` stops every send (DMs, links, public replies); each blocked send raises a Sentry warning. Comments and queued sends that come due meanwhile are dropped; people who tapped the button can tap again later.
+
+  ```bash
+  curl -X POST https://your-app.vercel.app/api/admin/kill -H "Authorization: Bearer $ADMIN_SECRET" -d '{"on": true}'   # false to resume, no body to toggle
+  ```
 
 ---
 

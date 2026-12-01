@@ -17,7 +17,16 @@ const ops = {
   zrem: (k: string, m: string) => Number(z(k).delete(m)),
   pexpire: () => 1,
 };
+const kv: Record<string, unknown> = {};
 class FakeRedis {
+  get = async (k: string) => kv[k] ?? null;
+  del = async (k: string) => Number(delete kv[k]);
+  // Upstash parses values as JSON on the way out: "1" comes back as the number 1.
+  set = async (k: string, v: string, o?: { get?: boolean }) => {
+    const before = kv[k] ?? null;
+    kv[k] = JSON.parse(v);
+    return o?.get ? before : "OK";
+  };
   zrem = async (k: string, m: string) => ops.zrem(k, m);
   multi() {
     const queue: (() => unknown)[] = [];
@@ -27,7 +36,7 @@ class FakeRedis {
   }
 }
 mock.module("@upstash/redis", { namedExports: { Redis: FakeRedis } });
-const { takeDmSlot } = await import("../lib/store.ts");
+const { getKill, setKill, takeDmSlot } = await import("../lib/store.ts");
 
 const T = Date.parse("2026-12-01T11:00:00Z");
 const HOUR = 3_600_000;
@@ -61,4 +70,15 @@ test("forced slots always pass and count for the others", async () => {
 test("concurrent sends never exceed the limit", async () => {
   const r = await Promise.all(Array.from({ length: 30 }, () => takeDmSlot("a", { now: T })));
   assert.ok(r.filter((x) => x === null).length <= 8);
+});
+
+test("kill switch", async () => {
+  assert.equal(await getKill(), false);
+  assert.equal(await setKill(true), false);
+  assert.equal(await getKill(), true);
+  assert.equal(await setKill(true), true, "already on");
+  await setKill(false);
+  assert.equal(await getKill(), false);
+  kv["simplechat:kill"] = 0; // set to 0 by hand
+  assert.equal(await getKill(), false);
 });

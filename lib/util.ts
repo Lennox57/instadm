@@ -1,7 +1,8 @@
 // Pure helpers (no imports from the app) so they can be unit-tested with plain `node --test`.
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-function safeEqual(a: string, b: string) {
+/** Constant-time string comparison. */
+export function safeEqual(a: string, b: string) {
   const x = Buffer.from(a);
   const y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);

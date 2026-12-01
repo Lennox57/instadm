@@ -3,6 +3,7 @@
 // IG_ACCESS_TOKEN may be either that Page token or a user token (Facebook Login for Business). For a user token
 // we look up /me/accounts and swap in the token of the first Page that has a linked Instagram account.
 import { createHash } from "node:crypto";
+import { guardedSend } from "./guard";
 import { clearCachedPageToken, getCachedPageToken, setCachedPageToken } from "./store";
 
 const GRAPH = "https://graph.facebook.com/v27.0";
@@ -112,11 +113,14 @@ export async function listVideos(igId: string) {
   return out;
 }
 
+/** A call that sends something (DM or public reply): goes through the kill switch. */
+const send = (path: string, init: RequestInit) => guardedSend(() => call(path, init));
+
 type QuickReply = { content_type: "text"; title: string; payload: string };
 
 // igId is kept for logging/compat; the Page token sends as the Page-linked Instagram account.
 function sendMessage(_igId: string, recipient: object, text: string, quickReplies?: QuickReply[]) {
-  return call("/me/messages", {
+  return send("/me/messages", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ recipient, message: quickReplies ? { text, quick_replies: quickReplies } : { text } }),
@@ -128,7 +132,7 @@ export const sendDM = (igId: string, igsid: string, text: string, quickReplies?:
 
 /** A DM with an "open website" button under the text (button template; only after the user messaged us). */
 export const sendLinkButton = (igsid: string, text: string, title: string, url: string) =>
-  call("/me/messages", {
+  send("/me/messages", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -141,7 +145,7 @@ export const sendLinkButton = (igsid: string, text: string, title: string, url: 
 
 /** Public reply under a comment (needs instagram_manage_comments). */
 export const replyToComment = (commentId: string, message: string) =>
-  call(`/${commentId}/replies?message=${encodeURIComponent(message)}`, { method: "POST" });
+  send(`/${commentId}/replies?message=${encodeURIComponent(message)}`, { method: "POST" });
 
 /**
  * The one allowed DM in reply to a comment, with the opt-in button. Meta documents text only for private replies,

@@ -1,4 +1,5 @@
 import { dmPool } from "./dmVariants";
+import { killed, SendBlocked } from "./guard";
 import { followsMe, replyToComment, sendDM, sendLinkButton, sendPrivateReply } from "./ig";
 import { blackoutResume, inBlackout, isHardened, nextSendAt } from "./hardened";
 import { mediaInfo } from "./media";
@@ -85,6 +86,7 @@ async function onComment(account: Account, v: CommentValue) {
 
   const target: Target = { key, commentId, mediaId, from, username: v.from?.username };
   if (!isHardened()) return sendFirstDm(account, rule, target, log);
+  if (await killed()) return log("skipped");
   try {
     await enqueue({ type: "comment", ...target }, nextSendAt(Date.now()));
   } catch (err) {
@@ -99,6 +101,7 @@ type Target = Omit<CommentJob, "type">;
 
 /** The private reply to a comment, then the public reply under it. */
 async function sendFirstDm(account: Account, rule: Rule, { key, commentId, from, username }: Target, log: LogStatus) {
+  if (await killed()) return log("skipped");
   if (isHardened()) {
     const full = await takeDmSlot(account.igId);
     if (full) {
@@ -115,7 +118,7 @@ async function sendFirstDm(account: Account, rule: Rule, { key, commentId, from,
     const sent = await sendPrivateReply(account.igId, commentId, text, linkButton(key, rule.optInButtonText), [text, replyHint].filter(Boolean).join("\n\n"));
     console.log(`Private reply ${sent === "button" ? "with button" : "as text (button refused)"} sent for comment ${commentId}, rule ${key}`);
   } catch (err) {
-    await log("failed");
+    await log(err instanceof SendBlocked ? "skipped" : "failed");
     throw err;
   }
 
@@ -198,6 +201,8 @@ async function onMessage(account: Account, e: MessagingEvent) {
 
 /** The answer to an opt-in: the link, or "follow first" if the rule asks for it and they don't follow. */
 async function answerOptIn(account: Account, sender: string, key: string, rule: Rule) {
+  // The link stays pending: they can tap again once sending is back on.
+  if (await killed()) return console.warn("Opt-in not answered: kill switch is on");
   if (rule.followGate) {
     let follows = true;
     try {
