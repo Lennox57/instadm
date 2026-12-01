@@ -149,7 +149,9 @@ export const getPending = (igsid: string) => redis.get<string>(`pending:${igsid}
 export const clearPending = (igsid: string) => redis.del(`pending:${igsid}`);
 
 // Delayed sends (lib/queue.ts). takeJob reads and deletes in one step, so each job runs at most once.
-export type SendJob = { type: "comment"; key: string; commentId: string; mediaId: string; from: string; username?: string };
+// "comment" = the private reply to a comment; "tap" = the answer to an opt-in that came in during the night blackout.
+export type CommentJob = { type: "comment"; key: string; commentId: string; mediaId: string; from: string; username?: string };
+export type SendJob = CommentJob | { type: "tap"; key: string; from: string };
 export const saveJob = (id: string, job: SendJob) => redis.set(`job:${id}`, job, { ex: 24 * 60 * 60 });
 export const takeJob = (id: string) => redis.getdel<SendJob>(`job:${id}`);
 export const deleteJob = (id: string) => redis.del(`job:${id}`);

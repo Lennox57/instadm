@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isHardened, randomDelayMs } from "../lib/hardened.ts";
+import { blackoutResume, inBlackout, isHardened, nextSendAt, randomDelayMs } from "../lib/hardened.ts";
 
 test("flag: only exactly 1 turns the protections on", () => {
   for (const [v, on] of [["1", true], ["0", false], ["true", false], ["", false]] as const) {
@@ -15,4 +15,39 @@ test("delay spans 45 to 180 seconds", () => {
   assert.equal(randomDelayMs(() => 0), 45_000);
   assert.equal(randomDelayMs(() => 0.5), 112_500);
   assert.equal(randomDelayMs(() => 1), 180_000);
+});
+
+const at = (iso: string) => Date.parse(iso);
+
+test("blackout is 02:00-07:00 in Paris, winter (UTC+1) and summer (UTC+2)", () => {
+  for (const [iso, night] of [
+    ["2026-12-01T00:59:59Z", false],
+    ["2026-12-01T01:00:00Z", true],
+    ["2026-12-01T05:59:59Z", true],
+    ["2026-12-01T06:00:00Z", false],
+    ["2026-07-01T00:00:00Z", true],
+    ["2026-07-01T04:59:59Z", true],
+    ["2026-07-01T05:00:00Z", false],
+    ["2026-06-30T23:59:59Z", false],
+  ] as const)
+    assert.equal(inBlackout(at(iso)), night, iso);
+});
+
+test("blackout resumes at 07:01 Paris, including on clock-change nights", () => {
+  const cases = [
+    ["2026-12-01T03:20:30Z", "2026-12-01T06:01:00Z"],
+    ["2026-07-01T00:00:00Z", "2026-07-01T05:01:00Z"],
+    ["2026-03-29T01:30:00Z", "2026-03-29T05:01:00Z"], // 03:30 summer time, just after the jump
+    ["2026-10-25T00:30:00Z", "2026-10-25T06:01:00Z"], // 02:30, first pass (summer time)
+    ["2026-10-25T01:30:00Z", "2026-10-25T06:01:00Z"], // 02:30, second pass (winter time)
+  ];
+  for (const [from, to] of cases) assert.equal(new Date(blackoutResume(at(from))).toISOString(), new Date(at(to)).toISOString(), from);
+});
+
+test("sends decided at night, or whose delay runs into the night, start from 07:01 plus the delay", () => {
+  const resume = at("2026-12-01T06:01:00Z");
+  assert.equal(nextSendAt(at("2026-12-01T03:00:00Z"), () => 0), resume + 45_000);
+  assert.equal(nextSendAt(at("2026-12-01T00:59:00Z"), () => 1), resume + 180_000); // 01:59 + 3 min
+  assert.equal(nextSendAt(at("2026-12-01T00:59:00Z"), () => 0), at("2026-12-01T00:59:45Z"));
+  assert.equal(nextSendAt(at("2026-12-01T12:00:00Z"), () => 0), at("2026-12-01T12:00:45Z"));
 });

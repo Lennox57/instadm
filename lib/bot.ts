@@ -1,8 +1,8 @@
 import { followsMe, replyToComment, sendDM, sendLinkButton, sendPrivateReply } from "./ig";
-import { isHardened, nextSendAt } from "./hardened";
+import { blackoutResume, inBlackout, isHardened, nextSendAt } from "./hardened";
 import { mediaInfo } from "./media";
 import { enqueue } from "./queue";
-import { bindNextRule, clearPending, firstTime, getAccount, getPending, getRule, getRules, logEvent, setPending, takeDmSlot, takeJob, type Account, type Rule, type SendJob } from "./store";
+import { bindNextRule, clearPending, firstTime, getAccount, getPending, getRule, getRules, logEvent, setPending, takeDmSlot, takeJob, type Account, type CommentJob, type Rule } from "./store";
 import { DEFAULT_LINK_BUTTON, DEFAULT_OPT_IN_BUTTON, firstDmText, isRuleKey, linkAsText, matchesKeyword, pickGlobalRule, pickVariant, ruleScope, variantId, type DmEvent, type DmStatus } from "./util";
 
 // Quick-reply titles are cut at 20 characters. Payload = "GET:<rule key>" (the media id for a one-reel rule, so
@@ -94,7 +94,7 @@ async function onComment(account: Account, v: CommentValue) {
 }
 
 type LogStatus = (status: DmStatus, variants?: Pick<DmEvent, "dmVariant" | "replyVariant">) => Promise<unknown>;
-type Target = Omit<SendJob, "type">;
+type Target = Omit<CommentJob, "type">;
 
 /** The private reply to a comment, then the public reply under it. */
 async function sendFirstDm(account: Account, rule: Rule, { key, commentId, from, username }: Target, log: LogStatus) {
@@ -141,6 +141,16 @@ export async function runJob(id: string) {
   if (!account || !process.env.IG_ACCESS_TOKEN) return console.warn(`Job ${id} skipped: Instagram not connected`);
   const rule = await getRule(job.key);
   if (!rule) return console.log(`Job ${id} skipped: no rule ${job.key}`);
+  // A late callback must not send at night either.
+  if (inBlackout(Date.now())) return enqueue(job, nextSendAt(Date.now()));
+  if (job.type === "tap") {
+    try {
+      await answerOptIn(account, job.from, job.key, rule);
+    } catch (err) {
+      console.error(`Job ${id} failed:`, err);
+    }
+    return;
+  }
   // No `text`: the comment itself was already recorded when it was queued.
   const log: LogStatus = (status, variants) =>
     logEvent(job.key, { at: Date.now(), igsid: job.from, username: job.username, mediaId: job.mediaId, status, ...variants });
@@ -176,6 +186,17 @@ async function onMessage(account: Account, e: MessagingEvent) {
   if (!rule) return console.log(`Message skipped: no rule ${key}`);
   console.log(`Opt-in for rule ${key} (${payload ? "button" : "reply"})`);
 
+  if (isHardened() && inBlackout(Date.now())) {
+    // Several taps in one night get one answer in the morning.
+    if (!(await firstTime(`tap:${sender}:${key}:${blackoutResume(Date.now())}`))) return console.log("Opt-in already waiting for the morning");
+    await enqueue({ type: "tap", key, from: sender }, nextSendAt(Date.now()));
+    return console.log("Night blackout: the answer waits until 07:01");
+  }
+  await answerOptIn(account, sender, key, rule);
+}
+
+/** The answer to an opt-in: the link, or "follow first" if the rule asks for it and they don't follow. */
+async function answerOptIn(account: Account, sender: string, key: string, rule: Rule) {
   if (rule.followGate) {
     let follows = true;
     try {

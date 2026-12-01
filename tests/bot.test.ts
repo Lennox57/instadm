@@ -334,3 +334,47 @@ test("flag off: no DM slot is taken", async () => {
   await tap("GET:111");
   assert.deepEqual(slots, []);
 });
+
+const NIGHT = Date.parse("2026-12-01T02:00:00Z"); // 03:00 in Paris
+const MORNING = Date.parse("2026-12-01T06:01:00Z"); // 07:01 in Paris
+const inMorningWindow = (t: number) => t >= MORNING + 45_000 && t <= MORNING + 180_000;
+
+test("hardened: a night comment is stored and sent after 07:01", async (t) => {
+  harden(t, NIGHT);
+  rules["111"] = rule();
+  await comment("111", "TEST-LCL");
+  assert.equal(calls.length, 0);
+  assert.ok(inMorningWindow(scheduled[0].dueAt));
+  t.mock.timers.setTime(scheduled[0].dueAt);
+  await runJob("job0");
+  assert.equal(calls[0][0], "privateReply");
+});
+
+test("hardened: a job called back during the night waits for the morning", async (t) => {
+  harden(t, NIGHT - 2 * 3_600_000);
+  rules["111"] = rule();
+  await comment("111", "TEST-LCL");
+  t.mock.timers.setTime(NIGHT);
+  await runJob("job0");
+  assert.equal(calls.length, 0);
+  assert.ok(inMorningWindow(scheduled[1].dueAt));
+  t.mock.timers.setTime(scheduled[1].dueAt);
+  await runJob("job1");
+  assert.equal(calls[0][0], "privateReply");
+});
+
+test("hardened: taps at night get one link in the morning; by day the link is immediate", async (t) => {
+  harden(t, NIGHT);
+  rules["111"] = rule();
+  await tap("GET:111");
+  await tap("GET:111");
+  assert.equal(calls.length, 0);
+  assert.equal(scheduled.length, 1);
+  assert.ok(inMorningWindow(scheduled[0].dueAt));
+  t.mock.timers.setTime(scheduled[0].dueAt);
+  await runJob("job0");
+  assert.deepEqual(calls.map((c) => c[0]), ["dm"]);
+  assert.deepEqual(events["111"].map((e) => e.status), ["link_sent"]);
+  await tap("GET:111", "user2");
+  assert.equal(calls.length, 2);
+});
