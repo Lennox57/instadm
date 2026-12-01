@@ -45,6 +45,7 @@ Built on the official **Meta Instagram Graph API** (webhooks plus private replie
 - [Local development](#local-development)
 - [Project structure](#project-structure)
 - [Instagram rules and limits](#instagram-rules-and-limits)
+- [Sending protections](#sending-protections)
 - [Troubleshooting](#troubleshooting)
 - [Security and privacy](#security-and-privacy)
 - [Limitations and ideas](#limitations-and-ideas)
@@ -327,6 +328,14 @@ tests/bot.test.ts             Webhook flows with Meta and Redis mocked
 - **Rate limit:** about **750 private replies per hour** per account.
 - **Only new comments** are handled. Comments made before an automation existed aren't processed.
 - **Public account required** for comment events.
+
+---
+
+## Sending protections
+
+Off by default. `SIMPLECHAT_HARDENED=1` turns all of them on; redeploy after changing it. They need **Upstash QStash** (`QSTASH_*`, see `.env.example`): without it, nothing is sent and comments are recorded as *Failed*.
+
+- **Random delay:** each private reply goes out 45 to 180 seconds after the comment. The commenter's row shows *Programmé* until then. A rule paused or deleted meanwhile sends nothing. The job waits in Redis (`job:<id>`, 24 hours at most); QStash only receives its id.
 
 ---
 

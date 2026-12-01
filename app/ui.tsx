@@ -6,6 +6,8 @@ const STATUS: Record<DmStatus, [label: string, tone: string]> = {
   link_sent: ["Lien envoyé", "good"],
   follow_asked: ["Abonnement demandé", "warn"],
   button_sent: ["En attente du clic", "info"],
+  queued: ["Programmé", "info"],
+  skipped: ["Non envoyé (protection)", "warn"],
   failed: ["Échec", "bad"],
   no_match: ["Pas de mot-clé", "muted"],
   paused: ["En pause", "muted"],

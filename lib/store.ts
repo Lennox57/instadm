@@ -146,5 +146,11 @@ export const setPending = (igsid: string, ruleKey: string) => redis.set(`pending
 export const getPending = (igsid: string) => redis.get<string>(`pending:${igsid}`);
 export const clearPending = (igsid: string) => redis.del(`pending:${igsid}`);
 
+// Delayed sends (lib/queue.ts). takeJob reads and deletes in one step, so each job runs at most once.
+export type SendJob = { type: "comment"; key: string; commentId: string; mediaId: string; from: string; username?: string };
+export const saveJob = (id: string, job: SendJob) => redis.set(`job:${id}`, job, { ex: 24 * 60 * 60 });
+export const takeJob = (id: string) => redis.getdel<SendJob>(`job:${id}`);
+export const deleteJob = (id: string) => redis.del(`job:${id}`);
+
 /** True the first time an id is seen (Meta can redeliver webhooks). */
 export const firstTime = async (id: string) => (await redis.set(`seen:${id}`, 1, { nx: true, ex: WEEK })) === "OK";

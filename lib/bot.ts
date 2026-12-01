@@ -1,6 +1,8 @@
 import { followsMe, replyToComment, sendDM, sendLinkButton, sendPrivateReply } from "./ig";
+import { isHardened, nextSendAt } from "./hardened";
 import { mediaInfo } from "./media";
-import { bindNextRule, clearPending, firstTime, getAccount, getPending, getRule, getRules, logEvent, setPending, type Account, type Rule } from "./store";
+import { enqueue } from "./queue";
+import { bindNextRule, clearPending, firstTime, getAccount, getPending, getRule, getRules, logEvent, setPending, takeJob, type Account, type Rule, type SendJob } from "./store";
 import { DEFAULT_LINK_BUTTON, DEFAULT_OPT_IN_BUTTON, firstDmText, isRuleKey, linkAsText, matchesKeyword, pickGlobalRule, pickVariant, ruleScope, variantId, type DmEvent, type DmStatus } from "./util";
 
 // Quick-reply titles are cut at 20 characters. Payload = "GET:<rule key>" (the media id for a one-reel rule, so
@@ -58,7 +60,10 @@ async function findRule(mediaId: string, text: string): Promise<[key: string, ru
   }
 }
 
-/** Step 1: someone comments on an automated reel -> one private-reply DM (greeting only) + the opt-in button. */
+/**
+ * Step 1: someone comments on an automated reel -> one private-reply DM (greeting only) + the opt-in button.
+ * With SIMPLECHAT_HARDENED the DM is scheduled (random delay) instead of sent right away; runJob sends it.
+ */
 async function onComment(account: Account, v: CommentValue) {
   const commentId = v.id ?? v.comment_id; // Meta's examples use either key depending on login type
   const mediaId = v.media?.id;
@@ -72,14 +77,30 @@ async function onComment(account: Account, v: CommentValue) {
   if (!(await firstTime(`c:${commentId}`))) return console.log("Comment skipped: already handled");
 
   // Every comment on an automated video is recorded, so the dashboard shows who commented and what they got.
-  const log = (status: DmStatus, variants?: Pick<DmEvent, "dmVariant" | "replyVariant">) =>
+  const log: LogStatus = (status, variants) =>
     logEvent(key, { at: Date.now(), igsid: from, username: v.from?.username, text: v.text ?? "", mediaId, status, ...variants });
   if (!rule.enabled) return log("paused");
   if (!matchesKeyword(v.text ?? "", rule.keywords)) return log("no_match");
 
+  const target: Target = { key, commentId, mediaId, from, username: v.from?.username };
+  if (!isHardened()) return sendFirstDm(account, rule, target, log);
+  try {
+    await enqueue({ type: "comment", ...target }, nextSendAt(Date.now()));
+  } catch (err) {
+    await log("failed");
+    throw err;
+  }
+  await log("queued");
+}
+
+type LogStatus = (status: DmStatus, variants?: Pick<DmEvent, "dmVariant" | "replyVariant">) => Promise<unknown>;
+type Target = Omit<SendJob, "type">;
+
+/** The private reply to a comment, then the public reply under it. */
+async function sendFirstDm(account: Account, rule: Rule, { key, commentId, from, username }: Target, log: LogStatus) {
   // One variant of each message, picked uniformly at random per comment. The link waits for the tap (step 2).
   const dmMessage = pickVariant(rule.dmMessages) ?? "";
-  const text = firstDmText(dmMessage, v.from?.username ?? "toi");
+  const text = firstDmText(dmMessage, username ?? "toi");
   try {
     await setPending(from, key);
     const sent = await sendPrivateReply(account.igId, commentId, text, linkButton(key, rule.optInButtonText), [text, replyHint].filter(Boolean).join("\n\n"));
@@ -102,6 +123,28 @@ async function onComment(account: Account, v: CommentValue) {
     }
   }
   await log("button_sent", { dmVariant: dmMessage ? variantId(dmMessage) : undefined, replyVariant });
+}
+
+/** A delayed send is due (app/api/jobs/send). The rule is read again: it may have been paused or deleted meanwhile. */
+export async function runJob(id: string) {
+  const job = await takeJob(id);
+  if (!job) return console.log(`Job ${id} skipped: already done or expired`);
+  const account = await getAccount();
+  if (!account || !process.env.IG_ACCESS_TOKEN) return console.warn(`Job ${id} skipped: Instagram not connected`);
+  const rule = await getRule(job.key);
+  if (!rule) return console.log(`Job ${id} skipped: no rule ${job.key}`);
+  // No `text`: the comment itself was already recorded when it was queued.
+  const log: LogStatus = (status, variants) =>
+    logEvent(job.key, { at: Date.now(), igsid: job.from, username: job.username, mediaId: job.mediaId, status, ...variants });
+  if (!rule.enabled) {
+    await log("skipped");
+    return console.log(`Job ${id} skipped: rule ${job.key} is paused`);
+  }
+  try {
+    await sendFirstDm(account, rule, job, log);
+  } catch (err) {
+    console.error(`Job ${id} failed:`, err); // not retried: the DM may have gone out
+  }
 }
 
 /**

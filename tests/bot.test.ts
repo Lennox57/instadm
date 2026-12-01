@@ -13,6 +13,9 @@ let seen = new Set<string>();
 let media: Record<string, { timestamp: string; media_type: string }> = {};
 let buttonRefused = false;
 let linkButtonRefused = false;
+let jobs: Record<string, object> = {};
+let scheduled: { id: string; dueAt: number }[] = [];
+let queueDown = false;
 
 const record = (name: string) => async (...args: unknown[]) => void calls.push([name, ...args]);
 
@@ -52,6 +55,11 @@ mock.module("../lib/store.ts", {
     getRules: async () => rules,
     logEvent: async (k: string, e: { status: string }) => void (events[k] ??= []).push(e),
     firstTime: async (id: string) => (seen.has(id) ? false : (seen.add(id), true)),
+    takeJob: async (id: string) => {
+      const job = jobs[id] ?? null;
+      delete jobs[id];
+      return job;
+    },
     setPending: async (igsid: string, k: string) => void (pending[igsid] = k),
     getPending: async (igsid: string) => pending[igsid] ?? null,
     clearPending: async (igsid: string) => void delete pending[igsid],
@@ -64,8 +72,19 @@ mock.module("../lib/store.ts", {
 });
 mock.module("../lib/media.ts", { namedExports: { mediaInfo: async (id: string) => media[id] ?? null } });
 
+mock.module("../lib/queue.ts", {
+  namedExports: {
+    enqueue: async (job: object, dueAt: number) => {
+      if (queueDown) throw new Error("QStash down");
+      const id = `job${scheduled.length}`;
+      jobs[id] = job;
+      scheduled.push({ id, dueAt });
+    },
+  },
+});
+
 process.env.IG_ACCESS_TOKEN = "test";
-const { handleWebhook } = await import("../lib/bot.ts");
+const { handleWebhook, runJob } = await import("../lib/bot.ts");
 
 const comment = (mediaId: string, text: string, id = `c${Math.random()}`, from = "user1") =>
   handleWebhook({ object: "instagram", entry: [{ id: "17841475529640405", changes: [{ field: "comments", value: { id, text, from: { id: from, username: "amy" }, media: { id: mediaId } } }] }] });
@@ -83,6 +102,10 @@ beforeEach(() => {
   media = {};
   buttonRefused = false;
   linkButtonRefused = false;
+  jobs = {};
+  scheduled = [];
+  queueDown = false;
+  delete process.env.SIMPLECHAT_HARDENED;
 });
 
 test("comment -> greeting + opt-in button only; no tap -> no second DM", async () => {
@@ -221,4 +244,55 @@ test("custom opt-in button text under the first DM; the tap still sends the link
   assert.deepEqual(calls[0][3], { content_type: "text", title: "Oui je le veux 🙌", payload: "GET:111" });
   await tap("GET:111");
   assert.equal(calls[1][2], "Voilà : https://lecadranlibre.com");
+});
+
+// ─── SIMPLECHAT_HARDENED=1 ───────────────────────────────────────────────
+const NOON = Date.parse("2026-12-01T11:00:00Z"); // 12:00 in Paris
+const harden = (t: { mock: typeof mock }, now = NOON) => {
+  process.env.SIMPLECHAT_HARDENED = "1";
+  t.mock.timers.enable({ apis: ["Date"], now });
+};
+
+test("flag off: the DM goes out at once, nothing is scheduled", async () => {
+  rules["111"] = rule();
+  await comment("111", "TEST-LCL");
+  assert.equal(calls.length, 1);
+  assert.equal(scheduled.length, 0);
+});
+
+test("hardened: the private reply waits 45-180 s, then goes out once", async (t) => {
+  harden(t);
+  rules["111"] = rule({ publicReplies: ["Regarde tes DM"] });
+  await comment("111", "TEST-LCL", "c1");
+  assert.equal(calls.length, 0);
+  assert.ok(scheduled[0].dueAt >= NOON + 45_000 && scheduled[0].dueAt <= NOON + 180_000);
+  await runJob("job0");
+  assert.deepEqual(calls.map((c) => [c[0], c[1]]), [["privateReply", "c1"], ["publicReply", "c1"]]);
+  assert.deepEqual(events["111"].map((e) => [e.status, "text" in e]), [["queued", true], ["button_sent", false]], "the comment counts once");
+  await runJob("job0");
+  assert.equal(calls.length, 2, "a redelivered job sends nothing");
+});
+
+test("hardened: a rule paused or deleted during the delay sends nothing", async (t) => {
+  harden(t);
+  rules["111"] = rule();
+  await comment("111", "TEST-LCL");
+  rules["111"].enabled = false;
+  await runJob("job0");
+  await comment("111", "TEST-LCL", undefined, "user2"); // paused: recorded, not queued
+  rules["111"].enabled = true;
+  await comment("111", "TEST-LCL", undefined, "user3");
+  delete rules["111"];
+  await runJob("job1");
+  assert.equal(calls.length, 0);
+  assert.deepEqual(events["111"].map((e) => e.status), ["queued", "skipped", "paused", "queued"]);
+});
+
+test("hardened: scheduling failure is recorded as failed, not sent without delay", async (t) => {
+  harden(t);
+  queueDown = true;
+  rules["111"] = rule();
+  await comment("111", "TEST-LCL");
+  assert.equal(calls.length, 0);
+  assert.deepEqual(events["111"].map((e) => e.status), ["failed"]);
 });
