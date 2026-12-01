@@ -1,3 +1,4 @@
+import { dmPool } from "./dmVariants";
 import { followsMe, replyToComment, sendDM, sendLinkButton, sendPrivateReply } from "./ig";
 import { blackoutResume, inBlackout, isHardened, nextSendAt } from "./hardened";
 import { mediaInfo } from "./media";
@@ -107,7 +108,7 @@ async function sendFirstDm(account: Account, rule: Rule, { key, commentId, from,
   }
 
   // One variant of each message, picked uniformly at random per comment. The link waits for the tap (step 2).
-  const dmMessage = pickVariant(rule.dmMessages) ?? "";
+  const dmMessage = pickVariant(isHardened() ? dmPool(rule.dmMessages) : rule.dmMessages) ?? "";
   const text = firstDmText(dmMessage, username ?? "toi");
   try {
     await setPending(from, key);

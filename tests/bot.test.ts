@@ -378,3 +378,17 @@ test("hardened: taps at night get one link in the morning; by day the link is im
   await tap("GET:111", "user2");
   assert.equal(calls.length, 2);
 });
+
+test("hardened: the first DM is drawn from the rule's message and the shared variants", async (t) => {
+  harden(t);
+  rules["111"] = rule();
+  const texts = new Set<string>();
+  for (const r of [0, 0.25, 0.45, 0.65, 0.85]) {
+    t.mock.method(Math, "random", () => r);
+    await comment("111", "TEST-LCL", `c-${r}`);
+    await runJob(scheduled.at(-1)!.id);
+    texts.add(calls.at(-1)![2] as string);
+  }
+  assert.equal(texts.size, 5);
+  assert.ok(texts.has("Hello amy, tu veux le lien ?"));
+});

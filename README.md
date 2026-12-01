@@ -338,6 +338,7 @@ Off by default. `SIMPLECHAT_HARDENED=1` turns all of them on; redeploy after cha
 - **Random delay:** each private reply goes out 45 to 180 seconds after the comment. The commenter's row shows *Programmé* until then. A rule paused or deleted meanwhile sends nothing. The job waits in Redis (`job:<id>`, 24 hours at most); QStash only receives its id.
 - **DM limits:** at most 8 DMs per hour and 50 per 24 hours (sliding windows, `dm_sent:<igId>`). Past that, the private reply is dropped, not retried, and the row shows *Non envoyé (protection)*. DMs people ask for by tapping the button count too but are always sent.
 - **Night blackout:** nothing goes out between 02:00 and 07:00 Paris time. Comments and button taps received meanwhile are stored and answered from 07:01, each with its random delay. The DM limits still apply then: past 8 DMs in the hour, the other night comments are dropped.
+- **Message variants:** the first DM is drawn at random from the rule's own messages if it has 3 or more; otherwise they are completed up to 5 with the generic ones in `lib/dmVariants.ts`.
 
 ---
 

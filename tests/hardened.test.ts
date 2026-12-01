@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { DM_VARIANTS, dmPool } from "../lib/dmVariants.ts";
 import { blackoutResume, inBlackout, isHardened, nextSendAt, randomDelayMs } from "../lib/hardened.ts";
 
 test("flag: only exactly 1 turns the protections on", () => {
@@ -50,4 +51,20 @@ test("sends decided at night, or whose delay runs into the night, start from 07:
   assert.equal(nextSendAt(at("2026-12-01T00:59:00Z"), () => 1), resume + 180_000); // 01:59 + 3 min
   assert.equal(nextSendAt(at("2026-12-01T00:59:00Z"), () => 0), at("2026-12-01T00:59:45Z"));
   assert.equal(nextSendAt(at("2026-12-01T12:00:00Z"), () => 0), at("2026-12-01T12:00:45Z"));
+});
+
+test("DM variants: 3-5 distinct generic wordings, all personalised, none with a link", () => {
+  assert.ok(DM_VARIANTS.length >= 3 && DM_VARIANTS.length <= 5);
+  assert.equal(new Set(DM_VARIANTS).size, DM_VARIANTS.length);
+  for (const v of DM_VARIANTS) {
+    assert.ok(v.includes("{username}"));
+    assert.ok(!/https?:/.test(v));
+  }
+});
+
+test("a rule's single message is completed to 5; 3 or more of its own are kept as they are", () => {
+  assert.deepEqual(dmPool(["À moi"]), ["À moi", ...DM_VARIANTS.slice(0, 4)]);
+  assert.equal(dmPool([DM_VARIANTS[0]]).length, 5, "no duplicate");
+  assert.deepEqual(dmPool(["a", " b ", "c", ""]), ["a", "b", "c"]);
+  assert.equal(dmPool([]).length, 5);
 });
