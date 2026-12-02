@@ -326,12 +326,12 @@ test("flag off: the DM goes out at once, nothing is scheduled", async () => {
   assert.equal(scheduled.length, 0);
 });
 
-test("hardened: the private reply waits 45-180 s, then goes out once", async (t) => {
+test("hardened: the private reply waits 3-10 s, then goes out once", async (t) => {
   harden(t);
   rules["111"] = rule({ publicReplies: ["Regarde tes DM"] });
   await comment("111", "TEST-LCL", "c1");
   assert.equal(calls.length, 0);
-  assert.ok(scheduled[0].dueAt >= NOON + 45_000 && scheduled[0].dueAt <= NOON + 180_000);
+  assert.ok(scheduled[0].dueAt >= NOON + 3_000 && scheduled[0].dueAt <= NOON + 10_000);
   await runJob("job0");
   assert.deepEqual(calls.map((c) => [c[0], c[1]]), [["privateReply", "c1"], ["publicReply", "c1"]]);
   assert.deepEqual(events["111"].map((e) => [e.status, "text" in e]), [["queued", true], ["button_sent", false]], "the comment counts once");
@@ -395,7 +395,7 @@ test("flag off: no DM slot is taken", async () => {
 
 const NIGHT = Date.parse("2026-12-01T02:00:00Z"); // 03:00 in Paris
 const MORNING = Date.parse("2026-12-01T06:01:00Z"); // 07:01 in Paris
-const inMorningWindow = (t: number) => t >= MORNING + 45_000 && t <= MORNING + 180_000;
+const inMorningWindow = (t: number) => t >= MORNING + 3_000 && t <= MORNING + 10_000;
 
 test("hardened: a night comment is stored and sent after 07:01", async (t) => {
   harden(t, NIGHT);

@@ -4,10 +4,12 @@
 export const isHardened = () => process.env.SIMPLECHAT_HARDENED === "1";
 
 // ─── Random delay before a private reply ─────────────────────────────────
-export const DELAY_MIN_MS = 45_000;
-export const DELAY_MAX_MS = 180_000;
+// A short jitter, so that replies don't go out at a machine-regular pace. Meta's recommendation (02/12/2026): a few
+// seconds, not minutes; volume is kept in check by Meta's own usage headers instead (see the rate limits below).
+export const DELAY_MIN_MS = 3_000;
+export const DELAY_MAX_MS = 10_000;
 
-/** Uniform between 45 and 180 seconds. */
+/** Uniform between 3 and 10 seconds, to the millisecond. */
 export const randomDelayMs = (rand = Math.random) => Math.round(DELAY_MIN_MS + rand() * (DELAY_MAX_MS - DELAY_MIN_MS));
 
 // ─── Night blackout, Paris time ──────────────────────────────────────────

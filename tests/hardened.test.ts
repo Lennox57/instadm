@@ -12,10 +12,14 @@ test("flag: only exactly 1 turns the protections on", () => {
   assert.equal(isHardened(), false);
 });
 
-test("delay spans 45 to 180 seconds", () => {
-  assert.equal(randomDelayMs(() => 0), 45_000);
-  assert.equal(randomDelayMs(() => 0.5), 112_500);
-  assert.equal(randomDelayMs(() => 1), 180_000);
+test("delay spans 3 to 10 seconds, uniformly", () => {
+  assert.equal(randomDelayMs(() => 0), 3_000);
+  assert.equal(randomDelayMs(() => 0.5), 6_500);
+  assert.equal(randomDelayMs(() => 0.999999), 10_000);
+  const draws = Array.from({ length: 10_000 }, () => randomDelayMs());
+  assert.ok(draws.every((d) => d >= 3_000 && d <= 10_000));
+  const lowHalf = draws.filter((d) => d < 6_500).length / draws.length;
+  assert.ok(lowHalf > 0.45 && lowHalf < 0.55, `uniform: ${lowHalf} below the middle`);
 });
 
 const at = (iso: string) => Date.parse(iso);
@@ -47,10 +51,10 @@ test("blackout resumes at 07:01 Paris, including on clock-change nights", () => 
 
 test("sends decided at night, or whose delay runs into the night, start from 07:01 plus the delay", () => {
   const resume = at("2026-12-01T06:01:00Z");
-  assert.equal(nextSendAt(at("2026-12-01T03:00:00Z"), () => 0), resume + 45_000);
-  assert.equal(nextSendAt(at("2026-12-01T00:59:00Z"), () => 1), resume + 180_000); // 01:59 + 3 min
-  assert.equal(nextSendAt(at("2026-12-01T00:59:00Z"), () => 0), at("2026-12-01T00:59:45Z"));
-  assert.equal(nextSendAt(at("2026-12-01T12:00:00Z"), () => 0), at("2026-12-01T12:00:45Z"));
+  assert.equal(nextSendAt(at("2026-12-01T03:00:00Z"), () => 0), resume + 3_000);
+  assert.equal(nextSendAt(at("2026-12-01T00:59:55Z"), () => 1), resume + 10_000); // 01:59:55 + 10 s
+  assert.equal(nextSendAt(at("2026-12-01T00:59:55Z"), () => 0), at("2026-12-01T00:59:58Z"));
+  assert.equal(nextSendAt(at("2026-12-01T12:00:00Z"), () => 0), at("2026-12-01T12:00:03Z"));
 });
 
 test("DM variants: 3-5 distinct generic wordings, all personalised, none with a link", () => {
