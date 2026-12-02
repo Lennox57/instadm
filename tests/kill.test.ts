@@ -1,0 +1,338 @@
+// Kill switch endpoint, the gate in front of every Meta send, and Sentry alerts. fetch, Redis and Sentry mocked.
+import { test, mock, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+
+let kill = false;
+let redisDown = false;
+let totals = { sends: 0, forbidden: 0, errors: 0 };
+let recordFails = false;
+let readErrors = 0;
+type Captured = { error: Error; c: { level: string; tags: Record<string, string>; contexts: { meta: Record<string, unknown> }; extra: { meta_body: unknown } } };
+const captured: Captured[] = [];
+const alerts: { message: string; level: string; severity: string; extra?: Record<string, unknown> }[] = [];
+mock.module("@sentry/node", {
+  namedExports: {
+    initWithoutDefaultIntegrations: () => {},
+    captureMessage: (message: string, c: { level: string; tags: { severity: string }; extra?: Record<string, unknown> }) =>
+      void alerts.push({ message, level: c.level, severity: c.tags.severity, extra: c.extra }),
+    captureException: (error: Error, c: Captured["c"]) => void captured.push({ error, c }),
+    flush: async () => true,
+  },
+});
+mock.module("../lib/store.ts", {
+  namedExports: {
+    getKill: async () => {
+      if (redisDown) throw new Error("Redis down");
+      return kill;
+    },
+    recordSend: async (outcome: "ok" | "forbidden" | "error") => {
+      if (recordFails) throw new Error("Redis down");
+      totals = { sends: totals.sends + 1, forbidden: totals.forbidden + Number(outcome === "forbidden"), errors: totals.errors + Number(outcome !== "ok") };
+      return totals;
+    },
+    setKill: async (on: boolean) => {
+      const was = kill;
+      kill = on;
+      return was;
+    },
+    recordReadError: async () => ++readErrors,
+    getCachedPageToken: async () => null,
+    setCachedPageToken: async () => {},
+    clearCachedPageToken: async () => {},
+  },
+});
+
+const sent: string[] = []; // paths POSTed to Meta
+const bodies: unknown[] = []; // their JSON bodies
+const requests: { url: string; auth: string | null }[] = []; // every call to Meta, reads included
+let respond: (path: string, n: number) => Response = () => Response.json({ ok: true });
+let respondRead: (path: string) => Response = () => Response.json({});
+mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+  requests.push({ url, auth: new Headers(init?.headers).get("authorization") });
+  if (init?.method !== "POST") return respondRead(new URL(url).pathname);
+  const path = new URL(url).pathname;
+  sent.push(path);
+  bodies.push(init.body ? JSON.parse(String(init.body)) : undefined);
+  return respond(path, sent.length);
+});
+mock.method(console, "warn", () => {});
+mock.method(console, "error", () => {});
+
+Object.assign(process.env, { IG_ACCESS_TOKEN: "t", SENTRY_DSN: "https://k@example.test/1", ADMIN_SECRET: "s3cret", META_APP_SECRET: "appsecret42" });
+const ig = await import("../lib/ig.ts");
+const { SendBlocked } = await import("../lib/guard.ts");
+ig.retryPolicy.delayMs = 1;
+const { POST } = await import("../app/api/admin/kill/route.ts");
+
+beforeEach(() => {
+  kill = false;
+  redisDown = false;
+  totals = { sends: 0, forbidden: 0, errors: 0 };
+  recordFails = false;
+  readErrors = 0;
+  captured.length = 0;
+  alerts.length = 0;
+  sent.length = 0;
+  bodies.length = 0;
+  requests.length = 0;
+  respond = () => Response.json({ ok: true });
+  respondRead = () => Response.json({});
+  process.env.SIMPLECHAT_HARDENED = "1";
+});
+
+const button = { content_type: "text" as const, title: "b", payload: "GET:1" };
+const sends = [
+  () => ig.sendDM("ig", "u", "x"),
+  () => ig.sendLinkButton("u", "x", "t", "https://a.test"),
+  () => ig.replyToComment("c", "x"),
+  () => ig.sendPrivateReply("ig", "c", "x", button, "y"),
+];
+
+test("kill switch on: every kind of send is blocked before reaching Meta, with a Sentry warning", async () => {
+  kill = true;
+  for (const s of sends) await assert.rejects(s(), SendBlocked);
+  assert.deepEqual(sent, []);
+  assert.ok(alerts.length >= 4 && alerts.every((a) => a.level === "warning"));
+});
+
+test("kill switch off, or flag off: sends go through", async () => {
+  for (const s of sends) await s();
+  assert.equal(sent.length, 4);
+  kill = true;
+  delete process.env.SIMPLECHAT_HARDENED;
+  for (const s of sends) await s();
+  assert.equal(sent.length, 8);
+  assert.deepEqual(alerts, []);
+});
+
+test("Redis unreadable: nothing is sent", async () => {
+  redisDown = true;
+  await assert.rejects(sends[0](), /Redis down/);
+  assert.deepEqual(sent, []);
+});
+
+test("token: sent as a Bearer header, never in the URL, and DEBUG_TIMING doesn't log it", async () => {
+  const logs: unknown[][] = [];
+  const log = mock.method(console, "log", (...a: unknown[]) => void logs.push(a));
+  await ig.followsMe("u").catch(() => {});
+  await ig.replyToComment("c", "x");
+  await ig.sendDM("ig", "u", "x");
+  log.mock.restore();
+  assert.ok(requests.length >= 3);
+  for (const r of requests) {
+    assert.equal(r.auth, "Bearer t");
+    assert.doesNotMatch(r.url, /[?&]access_token\b/);
+  }
+  assert.doesNotMatch(JSON.stringify(logs), /Bearer|[?&]access_token\b/);
+});
+
+const post = (body?: string, auth: string | null = "Bearer s3cret") =>
+  POST(new Request("http://x/api/admin/kill", { method: "POST", body, headers: auth ? { authorization: auth } : {} }));
+
+test("admin endpoint: refuses without the secret", async () => {
+  assert.equal((await post(undefined, null)).status, 401);
+  assert.equal((await post(undefined, "Bearer nope")).status, 401);
+  delete process.env.ADMIN_SECRET;
+  assert.equal((await post(undefined, "Bearer undefined")).status, 500);
+  process.env.ADMIN_SECRET = "s3cret";
+  assert.equal(kill, false);
+});
+
+test("admin endpoint: toggles, sets, and refuses an unclear body", async () => {
+  assert.deepEqual(await (await post()).json(), { kill: true, hardened: true });
+  assert.deepEqual(await (await post()).json(), { kill: false, hardened: true });
+  await post('{"on": true}');
+  await post('{"on": true}');
+  assert.equal(kill, true);
+  for (const bad of ["{", "null", "{}", '{"on":"false"}']) assert.equal((await post(bad)).status, 400);
+  assert.equal(kill, true);
+  delete process.env.SIMPLECHAT_HARDENED;
+  assert.deepEqual(await (await post('{"on": false}')).json(), { kill: false, hardened: false });
+});
+
+const refuse = (status: number) => () => Response.json({ error: { message: "no", code: 10, fbtrace_id: "tr" } }, { status });
+const critical = () => alerts.filter((a) => a.severity === "critical");
+
+test("403s above 5% of sends: one critical alert, kill switch on, next sends blocked", async () => {
+  totals = { sends: 37, forbidden: 1, errors: 1 };
+  respond = refuse(403);
+  await assert.rejects(sends[0](), /Instagram API 403/); // 2 of 38
+  assert.equal(kill, true);
+  assert.deepEqual(critical().map((a) => [a.level, a.severity]), [["fatal", "critical"]]);
+  await assert.rejects(sends[0](), SendBlocked);
+  assert.equal(sent.length, 1);
+});
+
+test("a 403 at 5% or under, or other errors, don't trip it", async () => {
+  totals = { sends: 39, forbidden: 1, errors: 1 };
+  respond = refuse(403);
+  await assert.rejects(sends[0]()); // 2 of 40
+  respond = refuse(400);
+  await assert.rejects(sends[0]());
+  respond = () => Response.json({ ok: true });
+  await sends[0]();
+  assert.deepEqual(totals, { sends: 42, forbidden: 2, errors: 3 });
+  assert.equal(kill, false);
+  assert.deepEqual(critical(), []);
+});
+
+test("private reply: quick-reply button refused with a 400 -> one text fallback, without the button", async () => {
+  respond = (_p, n) => (n === 1 ? refuse(400)() : Response.json({ ok: true }));
+  assert.equal(await sends[3](), "text");
+  assert.equal(sent.length, 2);
+  assert.ok((bodies[0] as { message: { quick_replies?: unknown } }).message.quick_replies);
+  assert.deepEqual((bodies[1] as { message: unknown }).message, { text: "y" });
+});
+
+for (const status of [403, 429, 404])
+  test(`private reply refused with a ${status}: no text fallback, Meta body in Sentry, counted as an error`, async () => {
+    respond = refuse(status);
+    await assert.rejects(sends[3](), new RegExp(`Instagram API ${status}`));
+    assert.equal(sent.length, 1);
+    assert.deepEqual(totals, { sends: 1, forbidden: Number(status === 403), errors: 1 });
+    assert.equal(captured.length, 1);
+    assert.deepEqual(captured[0].c.extra.meta_body, { message: "no", code: 10, fbtrace_id: "tr" });
+    assert.equal(captured[0].c.tags.meta_status, String(status));
+  });
+
+test("400 on a send without a quick reply (link button, public reply): not retried", async () => {
+  respond = refuse(400);
+  await assert.rejects(sends[1]());
+  await assert.rejects(sends[2]());
+  assert.equal(sent.length, 2);
+  assert.equal(totals.errors, 2);
+});
+
+test("5xx, then OK: retried once; twice 5xx: fails after one retry", async () => {
+  respond = (_p, n) => (n === 1 ? refuse(503)() : Response.json({ ok: true }));
+  await sends[0]();
+  assert.equal(sent.length, 2);
+  assert.deepEqual(totals, { sends: 1, forbidden: 0, errors: 0 }, "one send counted");
+  sent.length = 0;
+  respond = refuse(500);
+  await assert.rejects(sends[0](), /Instagram API 500/);
+  assert.equal(sent.length, 2);
+});
+
+test("ECONNRESET / ETIMEDOUT: retried once; other network errors: not retried", async () => {
+  const fail = (code: string) => {
+    throw new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code }) });
+  };
+  for (const code of ["ECONNRESET", "ETIMEDOUT"]) {
+    sent.length = 0;
+    respond = (_p, n) => (n === 1 ? fail(code) : Response.json({ ok: true }));
+    await sends[0]();
+    assert.equal(sent.length, 2, code);
+  }
+  sent.length = 0;
+  respond = () => fail("ENOTFOUND");
+  await assert.rejects(sends[0](), /fetch failed/);
+  assert.equal(sent.length, 1);
+});
+
+test("private reply refused with a 403 that trips the switch: nothing else is sent", async () => {
+  totals = { sends: 30, forbidden: 1, errors: 1 };
+  respond = refuse(403);
+  await assert.rejects(sends[3](), /Instagram API 403/);
+  assert.equal(kill, true);
+  await assert.rejects(sends[3](), SendBlocked);
+  assert.equal(sent.length, 1);
+});
+
+test("monitoring failure doesn't turn a sent DM into an error; flag off counts nothing", async () => {
+  recordFails = true;
+  await sends[0]();
+  recordFails = false;
+  delete process.env.SIMPLECHAT_HARDENED;
+  respond = refuse(403);
+  await assert.rejects(sends[0](), /403/);
+  assert.deepEqual(totals, { sends: 0, forbidden: 0, errors: 0 });
+  assert.equal(kill, false);
+});
+
+test("fewer than 20 sends in the hour: 403s don't trip the switch, whatever the ratio", async () => {
+  totals = { sends: 17, forbidden: 17, errors: 17 };
+  respond = refuse(403);
+  await assert.rejects(sends[0](), /403/); // 18 of 18
+  await assert.rejects(sends[0](), /403/); // 19 of 19
+  assert.equal(kill, false);
+  await assert.rejects(sends[0](), /403/); // 20 of 20
+  assert.equal(kill, true);
+});
+
+test("Meta refusal in Sentry: exception with the full context, recipient id cut", async () => {
+  respond = () =>
+    Response.json(
+      { error: { message: "Rate limited", type: "OAuthException", code: 4, error_subcode: 2207051, fbtrace_id: "AbC123" } },
+      { status: 429 },
+    );
+  await assert.rejects(ig.sendDM("ig", "17841400000098765", "x"));
+  await assert.rejects(ig.sendPrivateReply("ig", "18000000000000001", "x", button, "y"));
+  await assert.rejects(ig.replyToComment("18000000000000002", "x"));
+  assert.deepEqual(
+    captured.map((x) => x.c.contexts.meta),
+    [
+      { status: 429, endpoint: "/me/messages", recipient_id_partial: "…8765", meta_error_code: 4, meta_error_message: "Rate limited", meta_error_type: "OAuthException", trace_id: "AbC123" },
+      { status: 429, endpoint: "/me/messages", comment_id: "18000000000000001", meta_error_code: 4, meta_error_message: "Rate limited", meta_error_type: "OAuthException", trace_id: "AbC123" },
+      { status: 429, endpoint: "/{id}/replies", comment_id: "18000000000000002", meta_error_code: 4, meta_error_message: "Rate limited", meta_error_type: "OAuthException", trace_id: "AbC123" },
+    ].map((c) => ({ comment_id: undefined, recipient_id_partial: undefined, ...c })),
+  );
+  assert.ok(captured.every((x) => x.c.level === "error" && x.c.tags.meta_kind === "send"));
+  assert.deepEqual(captured[0].c.extra.meta_body, { message: "Rate limited", type: "OAuthException", code: 4, error_subcode: 2207051, fbtrace_id: "AbC123" });
+});
+
+test("scrubber: no token or secret reaches Sentry, in the message, context, body or stack", async () => {
+  const leak = `t s3cret appsecret42 https://graph.facebook.com/v27.0/me?access_token=EAAxyz&x=1 Authorization: Bearer EAAother`;
+  respond = () => Response.json({ error: { message: leak, type: leak, code: 1, fbtrace_id: "t" } }, { status: 400 });
+  await assert.rejects(ig.replyToComment("c", "x"));
+  respond = () => Response.json({ error: { message: "x", code: 1 } }, { status: 403 });
+  totals = { sends: 30, forbidden: 30, errors: 30 };
+  await assert.rejects(ig.sendDM("ig", "u", leak)); // trips the switch: the critical alert is scrubbed too
+  const sentToSentry = JSON.stringify([captured.map((x) => [x.error.message, x.error.stack, x.c]), alerts]);
+  for (const secret of ["s3cret", "appsecret42", "EAAxyz", "EAAother", "access_token=E", "Bearer E"])
+    assert.ok(!sentToSentry.includes(secret), `${secret} leaked`);
+  assert.ok(sentToSentry.includes("[Filtered]"));
+});
+
+test("reads: 400/403/429 captured as read errors, every failure counted in simplechat:errors:reads, no auto-kill", async () => {
+  for (const status of [400, 403, 429, 403, 403]) {
+    respondRead = refuse(status);
+    await assert.rejects(ig.followsMe("17841400000012345"));
+  }
+  assert.equal(await ig.getMedia("17900000000000001"), undefined, "a media read still returns undefined on failure");
+  respondRead = refuse(404);
+  await assert.rejects(ig.followsMe("u"));
+  assert.equal(readErrors, 7);
+  assert.equal(captured.length, 6, "the 404 is counted, not captured");
+  assert.ok(captured.every((x) => x.c.tags.meta_kind === "read"));
+  assert.equal(captured[0].c.contexts.meta.endpoint, "/{id}");
+  assert.deepEqual(totals, { sends: 0, forbidden: 0, errors: 0 }, "reads are not sends");
+  assert.equal(kill, false);
+});
+
+test("flag off: reads are not monitored", async () => {
+  delete process.env.SIMPLECHAT_HARDENED;
+  respondRead = refuse(403);
+  await assert.rejects(ig.followsMe("u"));
+  assert.equal(readErrors, 0);
+  assert.equal(captured.length, 0);
+});
+
+test("URL button refused with a 400 -> UrlButtonRejected (bot.ts falls back to text); 403 or quick-reply 400 -> plain error", async () => {
+  respond = refuse(400);
+  const e = await ig.sendLinkButton("u", "x", "t", "https://a.test").catch((err) => err);
+  assert.ok(e instanceof ig.UrlButtonRejected);
+  assert.deepEqual(e.meta.body, { message: "no", code: 10, fbtrace_id: "tr" });
+  assert.equal(sent.length, 1, "ig.ts itself sends nothing more");
+
+  respond = refuse(403);
+  const e403 = await ig.sendLinkButton("u", "x", "t", "https://a.test").catch((err) => err);
+  assert.ok(!(e403 instanceof ig.UrlButtonRejected));
+  assert.match(e403.message, /Instagram API 403/);
+
+  sent.length = 0;
+  respond = refuse(400);
+  const quick = await ig.sendDM("ig", "u", "x", [button]).catch((err) => err);
+  assert.ok(!(quick instanceof ig.UrlButtonRejected));
+  assert.equal(sent.length, 1, "a quick-reply DM refused with a 400 is not retried");
+});

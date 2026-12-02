@@ -12,7 +12,27 @@ let bound: Record<string, string> = {};
 let seen = new Set<string>();
 let media: Record<string, { timestamp: string; media_type: string }> = {};
 let buttonRefused = false;
-let linkButtonRefused = false;
+let linkButtonRefused: false | 400 | 403 = false; // how Meta refuses the URL button
+let follows = true;
+let quickDmRefused = false; // a DM with quick replies (follow first) refused with a 400
+const sentryEvents: { message: string; extra?: Record<string, unknown> }[] = [];
+let jobs: Record<string, object> = {};
+let scheduled: { id: string; dueAt: number }[] = [];
+let queueDown = false;
+let kill = false;
+let slotFull: "hour" | "day" | null = null;
+let slots: boolean[] = []; // one entry per DM slot requested: was it forced?
+
+class UrlButtonRejected extends Error {
+  readonly meta: { status: number; message: string; body: unknown; request?: { traceId?: string } };
+  constructor(meta: UrlButtonRejected["meta"]) {
+    super(`URL button rejected by Meta: ${meta.message}`);
+    this.meta = meta;
+  }
+}
+mock.module("../lib/alerts.ts", {
+  namedExports: { alert: async (_level: string, message: string, extra?: Record<string, unknown>) => void sentryEvents.push({ message, extra }) },
+});
 
 const record = (name: string) => async (...args: unknown[]) => void calls.push([name, ...args]);
 
@@ -26,13 +46,20 @@ mock.module("../lib/ig.ts", {
       calls.push(["privateReply", commentId, text, button]);
       return "button";
     },
-    sendDM: async (_igId: string, to: string, text: string, quick?: unknown[]) => void calls.push(["dm", to, text, quick]),
+    sendDM: async (_igId: string, to: string, text: string, quick?: unknown[]) => {
+      if (quick && quickDmRefused) throw Object.assign(new Error("Instagram API 400: quick reply refused"), { status: 400 });
+      calls.push(["dm", to, text, quick]);
+    },
+    // Same shape as lib/ig.ts: a 400 on the URL button comes back as UrlButtonRejected, anything else as is.
     sendLinkButton: async (to: string, text: string, title: string, url: string) => {
-      if (linkButtonRefused) throw new Error("Instagram API 400: template refused");
+      if (linkButtonRefused === 400)
+        throw new UrlButtonRejected({ status: 400, message: "Instagram API 400", body: { code: 100, error_subcode: 2018278, message: "Invalid URL", fbtrace_id: "Tr4ce" } });
+      if (linkButtonRefused === 403) throw Object.assign(new Error("Instagram API 403: forbidden"), { status: 403 });
       calls.push(["linkButton", to, text, title, url]);
     },
+    UrlButtonRejected,
     replyToComment: record("publicReply"),
-    followsMe: async () => true,
+    followsMe: async () => follows,
   },
 });
 const rule = (over: object = {}) => ({
@@ -52,6 +79,15 @@ mock.module("../lib/store.ts", {
     getRules: async () => rules,
     logEvent: async (k: string, e: { status: string }) => void (events[k] ??= []).push(e),
     firstTime: async (id: string) => (seen.has(id) ? false : (seen.add(id), true)),
+    takeDmSlot: async (_igId: string, { force = false } = {}) => {
+      slots.push(force);
+      return force ? null : slotFull;
+    },
+    takeJob: async (id: string) => {
+      const job = jobs[id] ?? null;
+      delete jobs[id];
+      return job;
+    },
     setPending: async (igsid: string, k: string) => void (pending[igsid] = k),
     getPending: async (igsid: string) => pending[igsid] ?? null,
     clearPending: async (igsid: string) => void delete pending[igsid],
@@ -64,8 +100,22 @@ mock.module("../lib/store.ts", {
 });
 mock.module("../lib/media.ts", { namedExports: { mediaInfo: async (id: string) => media[id] ?? null } });
 
+mock.module("../lib/guard.ts", {
+  namedExports: { killed: async () => process.env.SIMPLECHAT_HARDENED === "1" && kill, SendBlocked: class extends Error {} },
+});
+mock.module("../lib/queue.ts", {
+  namedExports: {
+    enqueue: async (job: object, dueAt: number) => {
+      if (queueDown) throw new Error("QStash down");
+      const id = `job${scheduled.length}`;
+      jobs[id] = job;
+      scheduled.push({ id, dueAt });
+    },
+  },
+});
+
 process.env.IG_ACCESS_TOKEN = "test";
-const { handleWebhook } = await import("../lib/bot.ts");
+const { handleWebhook, runJob } = await import("../lib/bot.ts");
 
 const comment = (mediaId: string, text: string, id = `c${Math.random()}`, from = "user1") =>
   handleWebhook({ object: "instagram", entry: [{ id: "17841475529640405", changes: [{ field: "comments", value: { id, text, from: { id: from, username: "amy" }, media: { id: mediaId } } }] }] });
@@ -83,6 +133,16 @@ beforeEach(() => {
   media = {};
   buttonRefused = false;
   linkButtonRefused = false;
+  quickDmRefused = false;
+  follows = true;
+  sentryEvents.length = 0;
+  jobs = {};
+  scheduled = [];
+  queueDown = false;
+  kill = false;
+  slotFull = null;
+  slots = [];
+  delete process.env.SIMPLECHAT_HARDENED;
 });
 
 test("comment -> greeting + opt-in button only; no tap -> no second DM", async () => {
@@ -169,18 +229,47 @@ test("unknown or forged button payload is ignored", async () => {
   assert.equal(calls.length, 0);
 });
 
-test("link button: tap -> 2nd DM with an open-website button; refused -> text with the URL", async () => {
+test("link button: tap -> 2nd DM with an open-website button", async () => {
   rules["111"] = rule({ linkMessage: "Ton quiz est prêt 👇", linkUrl: "https://lecadranlibre.com/quiz", linkButtonText: "Faire le quiz" });
   await comment("111", "TEST-LCL");
   await tap("GET:111");
   assert.deepEqual(calls[1], ["linkButton", "user1", "Ton quiz est prêt 👇", "Faire le quiz", "https://lecadranlibre.com/quiz"]);
+  assert.deepEqual(sentryEvents, []);
+});
 
-  calls.length = 0;
-  linkButtonRefused = true;
-  await comment("111", "TEST-LCL", undefined, "user2");
-  await tap("GET:111", "user2");
-  assert.deepEqual(calls[1], ["dm", "user2", "Ton quiz est prêt 👇\n\nhttps://lecadranlibre.com/quiz", undefined]);
-  assert.deepEqual(events["111"].map((e) => e.status), ["button_sent", "link_sent", "button_sent", "link_sent"]);
+test("URL button refused with a 400 -> one text fallback with the link in clear, sendLink_url_button_rejected in Sentry", async () => {
+  rules["111"] = rule({ linkMessage: "Ton quiz est prêt 👇", linkUrl: "https://lecadranlibre.com/quiz", linkButtonText: "Faire le quiz" });
+  linkButtonRefused = 400;
+  await comment("111", "TEST-LCL");
+  await tap("GET:111");
+  assert.deepEqual(calls.slice(1), [["dm", "user1", "Ton quiz est prêt 👇\n\nhttps://lecadranlibre.com/quiz", undefined]]);
+  assert.deepEqual(events["111"].map((e) => e.status), ["button_sent", "link_sent"]);
+  assert.equal(pending.user1, undefined);
+  assert.deepEqual(sentryEvents, [
+    { message: "sendLink_url_button_rejected", extra: { status: 400, meta_error_code: 100, meta_error_subcode: 2018278, meta_error_message: "Invalid URL", trace_id: "Tr4ce" } },
+  ]);
+});
+
+test("URL button refused with a 403 -> no text fallback, link stays pending", async () => {
+  rules["111"] = rule({ linkMessage: "Ton quiz est prêt 👇", linkUrl: "https://lecadranlibre.com/quiz" });
+  linkButtonRefused = 403;
+  await comment("111", "TEST-LCL");
+  await tap("GET:111");
+  assert.equal(calls.length, 1, "only the first DM");
+  assert.equal(pending.user1, "111");
+  assert.deepEqual(events["111"].map((e) => e.status), ["button_sent"]);
+  assert.deepEqual(sentryEvents, []);
+});
+
+test("quick reply refused with a 400 (follow-first DM) -> no URL-button text fallback", async () => {
+  rules["111"] = rule({ followGate: true, linkUrl: "https://lecadranlibre.com/quiz" });
+  quickDmRefused = true;
+  follows = false;
+  await comment("111", "TEST-LCL");
+  await tap("GET:111");
+  assert.equal(calls.length, 1, "neither the link nor its text version went out");
+  assert.equal(pending.user1, "111");
+  assert.deepEqual(sentryEvents, []);
 });
 
 test("next-reel rule: attaches to the first new reel commented, then ignores the reels after it", async () => {
@@ -221,4 +310,162 @@ test("custom opt-in button text under the first DM; the tap still sends the link
   assert.deepEqual(calls[0][3], { content_type: "text", title: "Oui je le veux 🙌", payload: "GET:111" });
   await tap("GET:111");
   assert.equal(calls[1][2], "Voilà : https://lecadranlibre.com");
+});
+
+// ─── SIMPLECHAT_HARDENED=1 ───────────────────────────────────────────────
+const NOON = Date.parse("2026-12-01T11:00:00Z"); // 12:00 in Paris
+const harden = (t: { mock: typeof mock }, now = NOON) => {
+  process.env.SIMPLECHAT_HARDENED = "1";
+  t.mock.timers.enable({ apis: ["Date"], now });
+};
+
+test("flag off: the DM goes out at once, nothing is scheduled", async () => {
+  rules["111"] = rule();
+  await comment("111", "TEST-LCL");
+  assert.equal(calls.length, 1);
+  assert.equal(scheduled.length, 0);
+});
+
+test("hardened: the private reply waits 45-180 s, then goes out once", async (t) => {
+  harden(t);
+  rules["111"] = rule({ publicReplies: ["Regarde tes DM"] });
+  await comment("111", "TEST-LCL", "c1");
+  assert.equal(calls.length, 0);
+  assert.ok(scheduled[0].dueAt >= NOON + 45_000 && scheduled[0].dueAt <= NOON + 180_000);
+  await runJob("job0");
+  assert.deepEqual(calls.map((c) => [c[0], c[1]]), [["privateReply", "c1"], ["publicReply", "c1"]]);
+  assert.deepEqual(events["111"].map((e) => [e.status, "text" in e]), [["queued", true], ["button_sent", false]], "the comment counts once");
+  await runJob("job0");
+  assert.equal(calls.length, 2, "a redelivered job sends nothing");
+});
+
+test("hardened: a rule paused or deleted during the delay sends nothing", async (t) => {
+  harden(t);
+  rules["111"] = rule();
+  await comment("111", "TEST-LCL");
+  rules["111"].enabled = false;
+  await runJob("job0");
+  await comment("111", "TEST-LCL", undefined, "user2"); // paused: recorded, not queued
+  rules["111"].enabled = true;
+  await comment("111", "TEST-LCL", undefined, "user3");
+  delete rules["111"];
+  await runJob("job1");
+  assert.equal(calls.length, 0);
+  assert.deepEqual(events["111"].map((e) => e.status), ["queued", "skipped", "paused", "queued"]);
+});
+
+test("hardened: scheduling failure is recorded as failed, not sent without delay", async (t) => {
+  harden(t);
+  queueDown = true;
+  rules["111"] = rule();
+  await comment("111", "TEST-LCL");
+  assert.equal(calls.length, 0);
+  assert.deepEqual(events["111"].map((e) => e.status), ["failed"]);
+});
+
+test("hardened: limit reached -> warning, skipped, no public reply, no retry", async (t) => {
+  harden(t);
+  const warn = t.mock.method(console, "warn", () => {});
+  rules["111"] = rule({ publicReplies: ["Regarde tes DM"] });
+  slotFull = "hour";
+  await comment("111", "TEST-LCL");
+  await runJob("job0");
+  assert.equal(calls.length, 0);
+  assert.equal(scheduled.length, 1);
+  assert.equal(pending.user1, undefined);
+  assert.match(String(warn.mock.calls[0].arguments[0]), /limit per hour/);
+  assert.deepEqual(events["111"].map((e) => e.status), ["queued", "skipped"]);
+});
+
+test("hardened: a requested link counts in the limits but still goes out when they are full", async (t) => {
+  harden(t);
+  rules["111"] = rule();
+  slotFull = "day";
+  await tap("GET:111");
+  assert.equal(calls[0][0], "dm");
+  assert.deepEqual(slots, [true]);
+});
+
+test("flag off: no DM slot is taken", async () => {
+  rules["111"] = rule();
+  await comment("111", "TEST-LCL");
+  await tap("GET:111");
+  assert.deepEqual(slots, []);
+});
+
+const NIGHT = Date.parse("2026-12-01T02:00:00Z"); // 03:00 in Paris
+const MORNING = Date.parse("2026-12-01T06:01:00Z"); // 07:01 in Paris
+const inMorningWindow = (t: number) => t >= MORNING + 45_000 && t <= MORNING + 180_000;
+
+test("hardened: a night comment is stored and sent after 07:01", async (t) => {
+  harden(t, NIGHT);
+  rules["111"] = rule();
+  await comment("111", "TEST-LCL");
+  assert.equal(calls.length, 0);
+  assert.ok(inMorningWindow(scheduled[0].dueAt));
+  t.mock.timers.setTime(scheduled[0].dueAt);
+  await runJob("job0");
+  assert.equal(calls[0][0], "privateReply");
+});
+
+test("hardened: a job called back during the night waits for the morning", async (t) => {
+  harden(t, NIGHT - 2 * 3_600_000);
+  rules["111"] = rule();
+  await comment("111", "TEST-LCL");
+  t.mock.timers.setTime(NIGHT);
+  await runJob("job0");
+  assert.equal(calls.length, 0);
+  assert.ok(inMorningWindow(scheduled[1].dueAt));
+  t.mock.timers.setTime(scheduled[1].dueAt);
+  await runJob("job1");
+  assert.equal(calls[0][0], "privateReply");
+});
+
+test("hardened: taps at night get one link in the morning; by day the link is immediate", async (t) => {
+  harden(t, NIGHT);
+  rules["111"] = rule();
+  await tap("GET:111");
+  await tap("GET:111");
+  assert.equal(calls.length, 0);
+  assert.equal(scheduled.length, 1);
+  assert.ok(inMorningWindow(scheduled[0].dueAt));
+  t.mock.timers.setTime(scheduled[0].dueAt);
+  await runJob("job0");
+  assert.deepEqual(calls.map((c) => c[0]), ["dm"]);
+  assert.deepEqual(events["111"].map((e) => e.status), ["link_sent"]);
+  await tap("GET:111", "user2");
+  assert.equal(calls.length, 2);
+});
+
+test("hardened: the first DM is drawn from the rule's message and the shared variants", async (t) => {
+  harden(t);
+  rules["111"] = rule();
+  const texts = new Set<string>();
+  let r = 0;
+  t.mock.method(Math, "random", () => r);
+  for (r of [0, 0.25, 0.45, 0.65, 0.85]) {
+    await comment("111", "TEST-LCL", `c-${r}`);
+    await runJob(scheduled.at(-1)!.id);
+    texts.add(calls.at(-1)![2] as string);
+  }
+  assert.equal(texts.size, 5);
+  assert.ok(texts.has("Hello amy, tu veux le lien ?"));
+});
+
+test("hardened: kill switch -> no scheduling, no queued send, no link, no slot taken", async (t) => {
+  harden(t);
+  rules["111"] = rule({ publicReplies: ["Regarde tes DM"] });
+  await comment("111", "TEST-LCL"); // queued before the switch
+  kill = true;
+  await runJob("job0");
+  await comment("111", "TEST-LCL", undefined, "user2");
+  pending.user3 = "111";
+  await tap("GET:111", "user3");
+  assert.equal(calls.length, 0);
+  assert.equal(scheduled.length, 1);
+  assert.deepEqual(slots, []);
+  assert.deepEqual(events["111"].map((e) => e.status), ["queued", "skipped", "skipped"]);
+  kill = false;
+  await tap("GET:111", "user3");
+  assert.equal(calls.length, 1, "they can tap again");
 });

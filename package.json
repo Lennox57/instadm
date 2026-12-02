@@ -30,6 +30,8 @@
     "test": "node --test --experimental-test-module-mocks --import ./tests/resolve-ts.mjs tests/*.test.ts"
   },
   "dependencies": {
+    "@sentry/node": "^11.22.0",
+    "@upstash/qstash": "^2.13.0",
     "@upstash/redis": "^1.41.0",
     "next": "16.4.6",
     "react": "19.3.0",

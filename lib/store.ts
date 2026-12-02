@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { Redis } from "@upstash/redis";
+import { MAX_DMS_PER_DAY, MAX_DMS_PER_HOUR } from "./hardened";
 import type { Media } from "./ig";
 import { freshCount, migrateRule, type DmEvent, type RuleScope } from "./util";
 
@@ -145,6 +147,80 @@ export const clearCachedPageToken = () => redis.del("page_token_cache");
 export const setPending = (igsid: string, ruleKey: string) => redis.set(`pending:${igsid}`, ruleKey, { ex: WEEK });
 export const getPending = (igsid: string) => redis.get<string>(`pending:${igsid}`);
 export const clearPending = (igsid: string) => redis.del(`pending:${igsid}`);
+
+// Delayed sends (lib/queue.ts). takeJob reads and deletes in one step, so each job runs at most once.
+// "comment" = the private reply to a comment; "tap" = the answer to an opt-in that came in during the night blackout.
+export type CommentJob = { type: "comment"; key: string; commentId: string; mediaId: string; from: string; username?: string };
+export type SendJob = CommentJob | { type: "tap"; key: string; from: string };
+export const saveJob = (id: string, job: SendJob) => redis.set(`job:${id}`, job, { ex: 24 * 60 * 60 });
+export const takeJob = (id: string) => redis.getdel<SendJob>(`job:${id}`);
+export const deleteJob = (id: string) => redis.del(`job:${id}`);
+
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+/**
+ * Takes one DM slot in the account's sliding windows (last hour, last 24 hours). Null = taken; otherwise the limit
+ * that is full, and nothing was taken. The slot is added before counting, so concurrent sends can't exceed a limit
+ * together (at worst they refuse each other). `force` always takes the slot: a link someone asked for counts but
+ * is never refused.
+ */
+export async function takeDmSlot(igId: string, { force = false, now = Date.now() } = {}): Promise<"hour" | "day" | null> {
+  const key = `dm_sent:${igId}`;
+  const slot = randomUUID();
+  const [, , day, hour] = (await redis
+    .multi()
+    .zremrangebyscore(key, 0, now - DAY_MS)
+    .zadd(key, { score: now, member: slot })
+    .zcard(key)
+    .zcount(key, now - HOUR_MS + 1, "+inf")
+    .pexpire(key, DAY_MS)
+    .exec()) as number[];
+  const full = day > MAX_DMS_PER_DAY ? "day" : hour > MAX_DMS_PER_HOUR ? "hour" : null;
+  if (!full || force) return null;
+  await redis.zrem(key, slot);
+  return full;
+}
+
+// Sends to Meta over the last hour, those refused with a 403, and every send refused with a 4xx (403 included).
+const SENDS = "send_outcomes:all";
+const FORBIDDEN = "send_outcomes:403";
+const ERRORS = "send_outcomes:errors";
+
+export type SendOutcome = "ok" | "forbidden" | "error";
+
+/** Records one send and returns the totals over the last hour, this one included. */
+export async function recordSend(outcome: SendOutcome, now = Date.now()) {
+  const entry = { score: now, member: randomUUID() };
+  const p = redis.multi();
+  p.zadd(SENDS, entry);
+  if (outcome === "forbidden") p.zadd(FORBIDDEN, entry);
+  if (outcome !== "ok") p.zadd(ERRORS, entry);
+  for (const key of [SENDS, FORBIDDEN, ERRORS]) p.zremrangebyscore(key, 0, now - HOUR_MS).pexpire(key, HOUR_MS);
+  const r = (await p.zcard(SENDS).zcard(FORBIDDEN).zcard(ERRORS).exec()) as number[];
+  return { sends: r[r.length - 3], forbidden: r[r.length - 2], errors: r[r.length - 1] };
+}
+
+/**
+ * Failed reads from Meta (follow check, media), one key per UTC day (simplechat:errors:reads:YYYY-MM-DD) kept 7 days.
+ * For visibility only: never turns the kill switch on. Returns that day's count.
+ */
+export const READ_ERRORS_TTL = 7 * 24 * 60 * 60;
+export async function recordReadError(now = Date.now()) {
+  const key = `simplechat:errors:reads:${new Date(now).toISOString().slice(0, 10)}`;
+  const [count] = (await redis.multi().incr(key).expire(key, READ_ERRORS_TTL).exec()) as [number, number];
+  return count;
+}
+
+// Kill switch: "1" = nothing is sent. Can also be set by hand in the Upstash console.
+const KILL = "simplechat:kill";
+export const getKill = async () => String(await redis.get(KILL)) === "1";
+/** Returns whether it was already on. */
+export async function setKill(on: boolean) {
+  // Resuming starts a fresh 403 window: the refusals that stopped sending must not stop it again on their own.
+  if (!on) return (await redis.del(KILL, SENDS, FORBIDDEN, ERRORS)) > 0;
+  return String(await redis.set(KILL, "1", { get: true })) === "1";
+}
 
 /** True the first time an id is seen (Meta can redeliver webhooks). */
 export const firstTime = async (id: string) => (await redis.set(`seen:${id}`, 1, { nx: true, ex: WEEK })) === "OK";

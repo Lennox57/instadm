@@ -45,6 +45,7 @@ Built on the official **Meta Instagram Graph API** (webhooks plus private replie
 - [Local development](#local-development)
 - [Project structure](#project-structure)
 - [Instagram rules and limits](#instagram-rules-and-limits)
+- [Sending protections](#sending-protections)
 - [Troubleshooting](#troubleshooting)
 - [Security and privacy](#security-and-privacy)
 - [Limitations and ideas](#limitations-and-ideas)
@@ -224,7 +225,7 @@ The app acts as your Facebook Page, so it needs a **Page access token**. A Page 
 
 Run this in a terminal, pasting the long-lived token where shown. The leading space keeps the token out of your shell history in most shells:
 ```bash
- curl -s "https://graph.facebook.com/v27.0/me/accounts?fields=name,access_token,instagram_business_account&access_token=PASTE_LONG_LIVED_TOKEN_HERE"
+ curl -s -H "Authorization: Bearer PASTE_LONG_LIVED_TOKEN_HERE" "https://graph.facebook.com/v27.0/me/accounts?fields=name,access_token,instagram_business_account"
 ```
 In the output, find the Page whose `instagram_business_account` is your Instagram account, and copy its **`access_token`**. That's your Page token.
 
@@ -291,6 +292,8 @@ app/
     automations/[mediaId]/    Settings + live DM preview + commenters + CSV export
   login/                      Password login
   api/webhook/route.ts        Meta webhook: verification (GET) + events (POST, signed)
+  api/jobs/send/              Delayed sends, called by QStash (signed)
+  api/admin/kill/             Kill switch (ADMIN_SECRET)
   api/export/[mediaId]/       CSV export (login required)
   actions.ts                  Server actions: login, connect, save/pause/delete automation
   RuleForm.tsx                Automation editor with the phone preview
@@ -301,6 +304,9 @@ lib/
   store.ts                    Redis: account, automations, events, de-duplication
   util.ts                     Pure helpers: keywords, signatures, analytics (unit-tested)
   session.ts                  Signed session cookie
+  hardened.ts, dmVariants.ts  Protections: delay, blackout, limits, variants (pure, unit-tested)
+  queue.ts                    Delayed sends through QStash
+  guard.ts, alerts.ts         Kill switch, 403 monitoring, Sentry alerts
 tests/util.test.ts            Unit tests (node --test)
 tests/bot.test.ts             Webhook flows with Meta and Redis mocked
 ```
@@ -315,6 +321,10 @@ tests/bot.test.ts             Webhook flows with Meta and Redis mocked
 | `events:<rule key>` | The last 1,000 comments/DMs for that rule (for analytics), at most 30 days old |
 | `pending:<user>` | Which rule a commenter is waiting on (expires in 7 days) |
 | `media_info:<id>` | Publication date and type of a commented media, for "future reels" rules (expires in 30 days) |
+| `job:<id>` | A delayed send waiting for its time (hardened; expires in 24 hours) |
+| `dm_sent:<igId>` | Times of the DMs of the last 24 hours (hardened) |
+| `send_outcomes:all`, `send_outcomes:403` | Sends of the last hour and those refused with a 403 (hardened) |
+| `simplechat:kill` | `1` = nothing is sent (hardened) |
 | `seen:<id>` | De-duplication of webhook deliveries (expires in 7 days) |
 
 ---
@@ -327,6 +337,24 @@ tests/bot.test.ts             Webhook flows with Meta and Redis mocked
 - **Rate limit:** about **750 private replies per hour** per account.
 - **Only new comments** are handled. Comments made before an automation existed aren't processed.
 - **Public account required** for comment events.
+
+---
+
+## Sending protections
+
+Off by default. `SIMPLECHAT_HARDENED=1` turns all of them on; redeploy after changing it. They need **Upstash QStash** (`QSTASH_*`, see `.env.example`): without it, nothing is sent and comments are recorded as *Failed*.
+
+- **Random delay:** each private reply goes out 45 to 180 seconds after the comment. The commenter's row shows *Programmé* until then. A rule paused or deleted meanwhile sends nothing. The job waits in Redis (`job:<id>`, 24 hours at most); QStash only receives its id.
+- **DM limits:** at most 8 DMs per hour and 50 per 24 hours (sliding windows, `dm_sent:<igId>`). Past that, the private reply is dropped, not retried, and the row shows *Non envoyé (protection)*. DMs people ask for by tapping the button count too but are always sent.
+- **Night blackout:** nothing goes out between 02:00 and 07:00 Paris time. Comments and button taps received meanwhile are stored and answered from 07:01, each with its random delay. The DM limits still apply then: past 8 DMs in the hour, the other night comments are dropped.
+- **Message variants:** the first DM is drawn at random from the rule's own messages if it has 3 or more; otherwise they are completed up to 5 with the generic ones in `lib/dmVariants.ts`.
+- **Kill switch:** Redis key `simplechat:kill` = `1` stops every send (DMs, links, public replies); each blocked send raises a Sentry warning. Comments and queued sends that come due meanwhile are dropped; people who tapped the button can tap again later.
+
+  ```bash
+  curl -X POST https://your-app.vercel.app/api/admin/kill -H "Authorization: Bearer $ADMIN_SECRET" -d '{"on": true}'   # false to resume, no body to toggle
+  ```
+- **403 monitoring:** if more than 5% of the sends of the last hour were refused by Meta with a 403, and the hour holds at least 20 sends, a critical Sentry alert (level `fatal`, tag `severity: critical`) is raised and the kill switch turns on until you turn it off.
+- **Meta errors in Sentry:** every send refused with a 4xx (400, 403, 429...) and every read (follow check, media) refused with a 400, 403 or 429 is captured as a Sentry exception, with Meta's error code, message, type and trace id, the endpoint, the comment id and the last 4 characters of the recipient id. `IG_ACCESS_TOKEN`, the Page token, `META_APP_SECRET`/`APP_SECRET` and `ADMIN_SECRET` are removed from everything sent to Sentry. Failed reads also add one to the Redis counter `simplechat:errors:reads:YYYY-MM-DD` (one key per UTC day, kept 7 days; visibility only: reads never turn the kill switch on).
 
 ---
 

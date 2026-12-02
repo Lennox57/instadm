@@ -1,13 +1,18 @@
-import { followsMe, replyToComment, sendDM, sendLinkButton, sendPrivateReply } from "./ig";
+import { alert } from "./alerts";
+import { dmPool } from "./dmVariants";
+import { killed, SendBlocked } from "./guard";
+import { followsMe, replyToComment, sendDM, sendLinkButton, sendPrivateReply, UrlButtonRejected } from "./ig";
+import { blackoutResume, inBlackout, isHardened, nextSendAt } from "./hardened";
 import { mediaInfo } from "./media";
-import { bindNextRule, clearPending, firstTime, getAccount, getPending, getRule, getRules, logEvent, setPending, type Account, type Rule } from "./store";
+import { enqueue } from "./queue";
+import { bindNextRule, clearPending, firstTime, getAccount, getPending, getRule, getRules, logEvent, setPending, takeDmSlot, takeJob, type Account, type CommentJob, type Rule } from "./store";
 import { DEFAULT_LINK_BUTTON, DEFAULT_OPT_IN_BUTTON, firstDmText, isRuleKey, linkAsText, matchesKeyword, pickGlobalRule, pickVariant, ruleScope, variantId, type DmEvent, type DmStatus } from "./util";
 
 // Quick-reply titles are cut at 20 characters. Payload = "GET:<rule key>" (the media id for a one-reel rule, so
 // buttons sent before global rules existed still work).
 const linkButton = (key: string, title?: string) => ({ content_type: "text" as const, title: title?.trim() || DEFAULT_OPT_IN_BUTTON, payload: `GET:${key}` });
 const followedButton = (key: string) => ({ content_type: "text" as const, title: "Je suis abonné ✅", payload: `GET:${key}` });
-// If Instagram refuses the button on the private reply, the plain-text retry asks for a reply instead.
+// If Instagram refuses the button on the private reply (400), the plain-text fallback asks for a reply instead.
 const replyHint = "Réponds à ce message pour recevoir le lien 🔗";
 
 type CommentValue = {
@@ -58,7 +63,10 @@ async function findRule(mediaId: string, text: string): Promise<[key: string, ru
   }
 }
 
-/** Step 1: someone comments on an automated reel -> one private-reply DM (greeting only) + the opt-in button. */
+/**
+ * Step 1: someone comments on an automated reel -> one private-reply DM (greeting only) + the opt-in button.
+ * With SIMPLECHAT_HARDENED the DM is scheduled (random delay) instead of sent right away; runJob sends it.
+ */
 async function onComment(account: Account, v: CommentValue) {
   const commentId = v.id ?? v.comment_id; // Meta's examples use either key depending on login type
   const mediaId = v.media?.id;
@@ -72,20 +80,46 @@ async function onComment(account: Account, v: CommentValue) {
   if (!(await firstTime(`c:${commentId}`))) return console.log("Comment skipped: already handled");
 
   // Every comment on an automated video is recorded, so the dashboard shows who commented and what they got.
-  const log = (status: DmStatus, variants?: Pick<DmEvent, "dmVariant" | "replyVariant">) =>
+  const log: LogStatus = (status, variants) =>
     logEvent(key, { at: Date.now(), igsid: from, username: v.from?.username, text: v.text ?? "", mediaId, status, ...variants });
   if (!rule.enabled) return log("paused");
   if (!matchesKeyword(v.text ?? "", rule.keywords)) return log("no_match");
 
+  const target: Target = { key, commentId, mediaId, from, username: v.from?.username };
+  if (!isHardened()) return sendFirstDm(account, rule, target, log);
+  if (await killed()) return log("skipped");
+  try {
+    await enqueue({ type: "comment", ...target }, nextSendAt(Date.now()));
+  } catch (err) {
+    await log("failed");
+    throw err;
+  }
+  await log("queued");
+}
+
+type LogStatus = (status: DmStatus, variants?: Pick<DmEvent, "dmVariant" | "replyVariant">) => Promise<unknown>;
+type Target = Omit<CommentJob, "type">;
+
+/** The private reply to a comment, then the public reply under it. */
+async function sendFirstDm(account: Account, rule: Rule, { key, commentId, from, username }: Target, log: LogStatus) {
+  if (await killed()) return log("skipped");
+  if (isHardened()) {
+    const full = await takeDmSlot(account.igId);
+    if (full) {
+      console.warn(`Private reply skipped for comment ${commentId}: DM limit per ${full} reached for account ${account.igId}`);
+      return log("skipped"); // not retried
+    }
+  }
+
   // One variant of each message, picked uniformly at random per comment. The link waits for the tap (step 2).
-  const dmMessage = pickVariant(rule.dmMessages) ?? "";
-  const text = firstDmText(dmMessage, v.from?.username ?? "toi");
+  const dmMessage = pickVariant(isHardened() ? dmPool(rule.dmMessages) : rule.dmMessages) ?? "";
+  const text = firstDmText(dmMessage, username ?? "toi");
   try {
     await setPending(from, key);
     const sent = await sendPrivateReply(account.igId, commentId, text, linkButton(key, rule.optInButtonText), [text, replyHint].filter(Boolean).join("\n\n"));
     console.log(`Private reply ${sent === "button" ? "with button" : "as text (button refused)"} sent for comment ${commentId}, rule ${key}`);
   } catch (err) {
-    await log("failed");
+    await log(err instanceof SendBlocked ? "skipped" : "failed");
     throw err;
   }
 
@@ -102,6 +136,38 @@ async function onComment(account: Account, v: CommentValue) {
     }
   }
   await log("button_sent", { dmVariant: dmMessage ? variantId(dmMessage) : undefined, replyVariant });
+}
+
+/** A delayed send is due (app/api/jobs/send). The rule is read again: it may have been paused or deleted meanwhile. */
+export async function runJob(id: string) {
+  const job = await takeJob(id);
+  if (!job) return console.log(`Job ${id} skipped: already done or expired`);
+  const account = await getAccount();
+  if (!account || !process.env.IG_ACCESS_TOKEN) return console.warn(`Job ${id} skipped: Instagram not connected`);
+  const rule = await getRule(job.key);
+  if (!rule) return console.log(`Job ${id} skipped: no rule ${job.key}`);
+  // A late callback must not send at night either.
+  if (inBlackout(Date.now())) return enqueue(job, nextSendAt(Date.now()));
+  if (job.type === "tap") {
+    try {
+      await answerOptIn(account, job.from, job.key, rule);
+    } catch (err) {
+      console.error(`Job ${id} failed:`, err);
+    }
+    return;
+  }
+  // No `text`: the comment itself was already recorded when it was queued.
+  const log: LogStatus = (status, variants) =>
+    logEvent(job.key, { at: Date.now(), igsid: job.from, username: job.username, mediaId: job.mediaId, status, ...variants });
+  if (!rule.enabled) {
+    await log("skipped");
+    return console.log(`Job ${id} skipped: rule ${job.key} is paused`);
+  }
+  try {
+    await sendFirstDm(account, rule, job, log);
+  } catch (err) {
+    console.error(`Job ${id} failed:`, err); // not retried: the DM may have gone out
+  }
 }
 
 /**
@@ -125,6 +191,19 @@ async function onMessage(account: Account, e: MessagingEvent) {
   if (!rule) return console.log(`Message skipped: no rule ${key}`);
   console.log(`Opt-in for rule ${key} (${payload ? "button" : "reply"})`);
 
+  if (isHardened() && inBlackout(Date.now())) {
+    // Several taps in one night get one answer in the morning.
+    if (!(await firstTime(`tap:${sender}:${key}:${blackoutResume(Date.now())}`))) return console.log("Opt-in already waiting for the morning");
+    await enqueue({ type: "tap", key, from: sender }, nextSendAt(Date.now()));
+    return console.log("Night blackout: the answer waits until 07:01");
+  }
+  await answerOptIn(account, sender, key, rule);
+}
+
+/** The answer to an opt-in: the link, or "follow first" if the rule asks for it and they don't follow. */
+async function answerOptIn(account: Account, sender: string, key: string, rule: Rule) {
+  // The link stays pending: they can tap again once sending is back on.
+  if (await killed()) return console.warn("Opt-in not answered: kill switch is on");
   if (rule.followGate) {
     let follows = true;
     try {
@@ -134,25 +213,41 @@ async function onMessage(account: Account, e: MessagingEvent) {
       console.error("Follow check failed, sending link anyway:", err);
     }
     if (!follows) {
+      if (isHardened()) await takeDmSlot(account.igId, { force: true });
       await sendDM(account.igId, sender, rule.followText, [followedButton(key)]);
       await logEvent(key, { at: Date.now(), igsid: sender, status: "follow_asked" });
       return console.log("Sent follow-first message");
     }
   }
 
+  // Asked for by the person: counts in the DM limits, but is never held back by them.
+  if (isHardened()) await takeDmSlot(account.igId, { force: true });
   await sendLink(account, sender, rule);
   await clearPending(sender);
   await logEvent(key, { at: Date.now(), igsid: sender, status: "link_sent" });
   console.log("Sent link message");
 }
 
-/** The 2nd DM: the link message, with an "open website" button if the rule has one (plain text if Instagram refuses it). */
+/**
+ * The 2nd DM: the link message, with an "open website" button if the rule has one.
+ * Documented exception to "no retry on a 4xx": Meta can refuse a URL button for technical reasons (domain, length,
+ * template). The text fallback keeps the link delivered to the person who just opted in. Only a 400 on the URL button
+ * (UrlButtonRejected, lib/ig.ts) gets it: not extended to other 4xx (403, 429...) nor to quick replies.
+ */
 async function sendLink(account: Account, to: string, rule: Rule) {
   if (rule.linkUrl) {
     try {
       return await sendLinkButton(to, rule.linkMessage, rule.linkButtonText || DEFAULT_LINK_BUTTON, rule.linkUrl);
     } catch (e) {
-      console.warn("Link button failed, sending the link as text:", e);
+      if (!(e instanceof UrlButtonRejected)) throw e;
+      const meta = (e.meta.body ?? {}) as { code?: number; error_subcode?: number; message?: string; fbtrace_id?: string };
+      await alert("warning", "sendLink_url_button_rejected", {
+        status: e.meta.status,
+        meta_error_code: meta.code,
+        meta_error_subcode: meta.error_subcode,
+        meta_error_message: meta.message,
+        trace_id: meta.fbtrace_id ?? e.meta.request?.traceId,
+      });
     }
   }
   await sendDM(account.igId, to, linkAsText(rule));

@@ -1,7 +1,8 @@
 // Pure helpers (no imports from the app) so they can be unit-tested with plain `node --test`.
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-function safeEqual(a: string, b: string) {
+/** Constant-time string comparison. */
+export function safeEqual(a: string, b: string) {
   const x = Buffer.from(a);
   const y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);
@@ -133,7 +134,7 @@ export function pickGlobalRule<R extends GlobalCandidate>(
 }
 
 /** What happened to one commenter on one automated video. Comment events carry `text`. */
-export type DmStatus = "paused" | "no_match" | "failed" | "button_sent" | "follow_asked" | "link_sent";
+export type DmStatus = "paused" | "no_match" | "queued" | "skipped" | "failed" | "button_sent" | "follow_asked" | "link_sent";
 // dmVariant / replyVariant: variantId() of the first-DM and public-reply variants that went out with this comment.
 export type DmEvent = {
   at: number;
@@ -148,7 +149,7 @@ export type DmEvent = {
 export type Person = { igsid: string; username?: string; text?: string; at: number; status: DmStatus };
 
 // Later in this list = further along; a person's row shows the furthest status they reached.
-const RANK: DmStatus[] = ["paused", "no_match", "failed", "button_sent", "follow_asked", "link_sent"];
+const RANK: DmStatus[] = ["paused", "no_match", "queued", "skipped", "failed", "button_sent", "follow_asked", "link_sent"];
 const DM_SENT: DmStatus[] = ["button_sent", "follow_asked", "link_sent"];
 
 /** Per-video analytics: one row per commenter plus totals. */
