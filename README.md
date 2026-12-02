@@ -294,6 +294,7 @@ app/
   api/webhook/route.ts        Meta webhook: verification (GET) + events (POST, signed)
   api/jobs/send/              Delayed sends, called by QStash (signed)
   api/admin/kill/             Kill switch (ADMIN_SECRET)
+  api/admin/usage/            Meta usage, sends, pause, recent errors (ADMIN_SECRET)
   api/export/[mediaId]/       CSV export (login required)
   actions.ts                  Server actions: login, connect, save/pause/delete automation
   RuleForm.tsx                Automation editor with the phone preview
@@ -304,9 +305,9 @@ lib/
   store.ts                    Redis: account, automations, events, de-duplication
   util.ts                     Pure helpers: keywords, signatures, analytics (unit-tested)
   session.ts                  Signed session cookie
-  hardened.ts, dmVariants.ts  Protections: delay, blackout, limits, variants (pure, unit-tested)
+  hardened.ts, dmVariants.ts  Protections: delay, blackout, Meta usage thresholds, variants (pure, unit-tested)
   queue.ts                    Delayed sends through QStash
-  guard.ts, alerts.ts         Kill switch, 403 monitoring, Sentry alerts
+  guard.ts, alerts.ts         Kill switch, rate-limit pauses, 403 monitoring, Sentry alerts
 tests/util.test.ts            Unit tests (node --test)
 tests/bot.test.ts             Webhook flows with Meta and Redis mocked
 ```
@@ -322,8 +323,14 @@ tests/bot.test.ts             Webhook flows with Meta and Redis mocked
 | `pending:<user>` | Which rule a commenter is waiting on (expires in 7 days) |
 | `media_info:<id>` | Publication date and type of a commented media, for "future reels" rules (expires in 30 days) |
 | `job:<id>` | A delayed send waiting for its time (hardened; expires in 24 hours) |
-| `dm_sent:<igId>` | Times of the DMs of the last 24 hours (hardened) |
-| `send_outcomes:all`, `send_outcomes:403` | Sends of the last hour and those refused with a 403 (hardened) |
+| `send_log` | Times of the sends of the last 24 hours, for the usage endpoint (hardened) |
+| `send_outcomes:all`, `send_outcomes:403`, `send_outcomes:errors` | Sends of the last hour, those refused with a 403, and those refused with any 4xx (hardened) |
+| `meta_calls` | Times of the calls to Meta of the last hour, for the 200/h cap (hardened) |
+| `meta_usage:app`, `meta_usage:buc` | The last `x-app-usage` / `x-business-use-case-usage` received (hardened; expire in 24 hours) |
+| `simplechat:pause` | Current rate-limit pause: until when, and why (hardened; expires with it) |
+| `simplechat:ratelimit:strikes` | Rate-limit errors in a row, for the backoff (hardened; expires after 30 calm minutes) |
+| `meta_errors:<category>` | The last 10 Meta errors of a category (hardened; expires in 7 days) |
+| `simplechat:errors:reads:<day>` | Failed reads from Meta that day (hardened; expires in 7 days) |
 | `simplechat:kill` | `1` = nothing is sent (hardened) |
 | `seen:<id>` | De-duplication of webhook deliveries (expires in 7 days) |
 
@@ -344,9 +351,20 @@ tests/bot.test.ts             Webhook flows with Meta and Redis mocked
 
 Off by default. `SIMPLECHAT_HARDENED=1` turns all of them on; redeploy after changing it. They need **Upstash QStash** (`QSTASH_*`, see `.env.example`): without it, nothing is sent and comments are recorded as *Failed*.
 
-- **Random delay:** each private reply goes out 45 to 180 seconds after the comment. The commenter's row shows *Programmé* until then. A rule paused or deleted meanwhile sends nothing. The job waits in Redis (`job:<id>`, 24 hours at most); QStash only receives its id.
-- **DM limits:** at most 8 DMs per hour and 50 per 24 hours (sliding windows, `dm_sent:<igId>`). Past that, the private reply is dropped, not retried, and the row shows *Non envoyé (protection)*. DMs people ask for by tapping the button count too but are always sent.
-- **Night blackout:** nothing goes out between 02:00 and 07:00 Paris time. Comments and button taps received meanwhile are stored and answered from 07:01, each with its random delay. The DM limits still apply then: past 8 DMs in the hour, the other night comments are dropped.
+- **Random delay:** each private reply goes out 3 to 10 seconds after the comment (uniform jitter). The commenter's row shows *Programmé* until then. A rule paused or deleted meanwhile sends nothing. The job waits in Redis (`job:<id>`, 24 hours at most); QStash only receives its id.
+- **Rate limits, from Meta's own usage headers:** there is no fixed DM cap any more. Every response from Meta carries how much of its quota the app has used, in %; sending follows that instead of guessing:
+
+  | Signal from Meta | What happens |
+  |---|---|
+  | `x-app-usage` `call_count` above 90% | sending paused 5 minutes |
+  | `x-business-use-case-usage` `call_count` above 85% | sending paused 5 minutes |
+  | error (#4) or (#80004) | exponential backoff: paused 1, 2, 4, then 8 minutes (back to 1 minute after 30 calm minutes) |
+  | 200 calls to Meta in the last hour (ours, reads included) | sending paused until the oldest call leaves the hour: a hard cap behind Meta's limits |
+
+  Nothing is dropped during a pause: queued replies, button taps and a reply caught mid-send wait for its end, plus the random delay. Reads (follow check, reels) go on. Each new pause raises a Sentry warning.
+
+  *Why the change:* the earlier caps (8 DMs per hour, 50 per day) were arbitrary numbers, unrelated to what Meta actually allows the app; they dropped legitimate replies on a busy reel while saying nothing about the real limits. Meta's recommendations (02/12/2026) are to follow the usage headers it sends on every response and to back off on its rate-limit errors, which is what the app does now. Sends are still counted over the last hour and 24 hours, for observability only.
+- **Night blackout:** nothing goes out between 02:00 and 07:00 Paris time. Comments and button taps received meanwhile are stored and answered from 07:01, each with its random delay. Not required by Meta, kept out of caution: DMs at night also read as a bot to the people who get them.
 - **Message variants:** the first DM is drawn at random from the rule's own messages if it has 3 or more; otherwise they are completed up to 5 with the generic ones in `lib/dmVariants.ts`.
 - **Kill switch:** Redis key `simplechat:kill` = `1` stops every send (DMs, links, public replies); each blocked send raises a Sentry warning. Comments and queued sends that come due meanwhile are dropped; people who tapped the button can tap again later.
 
@@ -354,7 +372,14 @@ Off by default. `SIMPLECHAT_HARDENED=1` turns all of them on; redeploy after cha
   curl -X POST https://your-app.vercel.app/api/admin/kill -H "Authorization: Bearer $ADMIN_SECRET" -d '{"on": true}'   # false to resume, no body to toggle
   ```
 - **403 monitoring:** if more than 5% of the sends of the last hour were refused by Meta with a 403, and the hour holds at least 20 sends, a critical Sentry alert (level `fatal`, tag `severity: critical`) is raised and the kill switch turns on until you turn it off.
-- **Meta errors in Sentry:** every send refused with a 4xx (400, 403, 429...) and every read (follow check, media) refused with a 400, 403 or 429 is captured as a Sentry exception, with Meta's error code, message, type and trace id, the endpoint, the comment id and the last 4 characters of the recipient id. Tokens are masked (`access_token=***MASKED***`) and `IG_ACCESS_TOKEN`, the Page token, `META_APP_SECRET`/`APP_SECRET` and `ADMIN_SECRET` are removed from everything sent to Sentry (see [Security and privacy](#security-and-privacy)). Failed reads also add one to the Redis counter `simplechat:errors:reads:YYYY-MM-DD` (one key per UTC day, kept 7 days; visibility only: reads never turn the kill switch on).
+- **Usage endpoint:** what the protections see, for checking on them:
+
+  ```bash
+  curl https://your-app.vercel.app/api/admin/usage -H "Authorization: Bearer $ADMIN_SECRET"
+  ```
+
+  Returns the last `x-app-usage` and `x-business-use-case-usage` received, sends over the last hour and 24 hours, calls to Meta over the last hour against the cap of 200, the current pause if any, and the last 10 Meta errors of each category.
+- **Meta errors in Sentry:** every send refused with a 4xx (400, 403, 429...) and every read (follow check, media) refused with a 400, 403 or 429 is captured as a Sentry exception, with Meta's error code, message, type and trace id, the endpoint, the comment id and the last 4 characters of the recipient id. (#4), (#10) and (#80004) are distinct categories (tag `meta_error_category`: `rate_limit_app`, `permission_denied`, `rate_limit_business_use_case`, one Sentry issue each), and every Meta error is tagged `error_code`, `call_count_at_time` and `estimated_time_to_regain_access`. Tokens are masked (`access_token=***MASKED***`) and `IG_ACCESS_TOKEN`, the Page token, `META_APP_SECRET`/`APP_SECRET` and `ADMIN_SECRET` are removed from everything sent to Sentry (see [Security and privacy](#security-and-privacy)). Failed reads also add one to the Redis counter `simplechat:errors:reads:YYYY-MM-DD` (one key per UTC day, kept 7 days; visibility only: reads never turn the kill switch on).
 
 ---
 
