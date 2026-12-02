@@ -1,5 +1,5 @@
-// Sentry alerts. Messages only: no default integrations, no tracing, no breadcrumbs, because Meta URLs carry the
-// access token and logs can carry commenter data.
+// Sentry alerts. Messages only: no default integrations, no tracing, no breadcrumbs, because request headers carry
+// the access token and logs can carry commenter data.
 import * as Sentry from "@sentry/node";
 
 let started = false;

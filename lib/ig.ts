@@ -9,10 +9,13 @@ import { clearCachedPageToken, getCachedPageToken, setCachedPageToken } from "./
 const GRAPH = "https://graph.facebook.com/v27.0";
 const timing = !!process.env.DEBUG_TIMING;
 
+// The token goes in the Authorization header, never in the URL: URLs end up in logs, traces and error messages.
 async function rawCall<T>(path: string, token: string, init?: RequestInit): Promise<T> {
-  const sep = path.includes("?") ? "&" : "?";
+  const headers = new Headers(init?.headers);
+  headers.set("Authorization", `Bearer ${token}`);
   const t = performance.now();
-  const res = await fetch(`${GRAPH}${path}${sep}access_token=${encodeURIComponent(token)}`, init);
+  const res = await fetch(`${GRAPH}${path}`, { ...init, headers });
+  // DEBUG_TIMING: method, path without its query, status and time only. Never the headers.
   if (timing) console.log(`[meta] ${init?.method ?? "GET"} ${path.split("?")[0]} ${res.status} ${Math.round(performance.now() - t)}ms`);
   const body = await res.json().catch(() => ({}));
   if (!res.ok || body.error) throw new MetaError(res.status, `Instagram API ${res.status}: ${JSON.stringify(body.error ?? body)}`, body.error ?? body);
