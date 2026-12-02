@@ -15,7 +15,7 @@ async function rawCall<T>(path: string, token: string, init?: RequestInit): Prom
   const res = await fetch(`${GRAPH}${path}${sep}access_token=${encodeURIComponent(token)}`, init);
   if (timing) console.log(`[meta] ${init?.method ?? "GET"} ${path.split("?")[0]} ${res.status} ${Math.round(performance.now() - t)}ms`);
   const body = await res.json().catch(() => ({}));
-  if (!res.ok || body.error) throw new MetaError(res.status, `Instagram API ${res.status}: ${JSON.stringify(body.error ?? body)}`);
+  if (!res.ok || body.error) throw new MetaError(res.status, `Instagram API ${res.status}: ${JSON.stringify(body.error ?? body)}`, body.error ?? body);
   return body as T;
 }
 
@@ -113,8 +113,33 @@ export async function listVideos(igId: string) {
   return out;
 }
 
+// ─── Retries ─────────────────────────────────────────────────────────────
+// A send is retried once, 2 s later, only if it failed in transit: connection reset or timed out, or a 5xx from Meta.
+// A 4xx is never retried (the guard logs and counts it), except a 400 on a quick-reply button: see sendPrivateReply.
+export const retryPolicy = { delayMs: 2000 }; // tests shorten it
+// Node's fetch (undici) reports a reset or a timeout as a TypeError("fetch failed") whose `cause` carries the code.
+const TRANSIENT_CODES = new Set(["ECONNRESET", "ETIMEDOUT", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT"]);
+
+export function isTransient(e: unknown) {
+  if (e instanceof MetaError) return e.status >= 500;
+  for (let c = e, depth = 0; c && typeof c === "object" && depth < 5; c = (c as { cause?: unknown }).cause, depth++)
+    if (TRANSIENT_CODES.has(String((c as { code?: unknown }).code))) return true;
+  return false;
+}
+
+async function retryTransient<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (!isTransient(e)) throw e;
+    console.warn(`Meta call failed in transit, retrying once in ${retryPolicy.delayMs} ms:`, e instanceof Error ? e.message : e);
+    await new Promise((r) => setTimeout(r, retryPolicy.delayMs));
+    return fn();
+  }
+}
+
 /** A call that sends something (DM or public reply): goes through the kill switch and the 403 monitoring. */
-const send = (path: string, init: RequestInit) => guardedSend(() => call(path, init));
+const send = (path: string, init: RequestInit) => guardedSend(() => retryTransient(() => call(path, init)), path);
 
 type QuickReply = { content_type: "text"; title: string; payload: string };
 
@@ -149,14 +174,16 @@ export const replyToComment = (commentId: string, message: string) =>
 
 /**
  * The one allowed DM in reply to a comment, with the opt-in button. Meta documents text only for private replies,
- * so if the button is refused we retry with `fallbackText` (which asks them to reply instead: any reply counts).
+ * so if Meta refuses the quick-reply button (400) we send `fallbackText` instead (which asks them to reply: any reply
+ * counts). Any other failure (403, 429, other 4xx, kill switch, network after its retry) is not retried as text.
  */
 export async function sendPrivateReply(igId: string, commentId: string, text: string, button: QuickReply, fallbackText: string) {
   try {
     await sendMessage(igId, { comment_id: commentId }, text, [button]);
     return "button" as const;
   } catch (e) {
-    console.warn("Private reply with button failed, retrying as text:", e);
+    if (!(e instanceof MetaError && e.status === 400)) throw e;
+    console.warn("Private reply: quick-reply button refused (400), sending as text:", e.message);
     await sendMessage(igId, { comment_id: commentId }, fallbackText);
     return "text" as const;
   }

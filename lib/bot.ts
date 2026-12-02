@@ -11,7 +11,7 @@ import { DEFAULT_LINK_BUTTON, DEFAULT_OPT_IN_BUTTON, firstDmText, isRuleKey, lin
 // buttons sent before global rules existed still work).
 const linkButton = (key: string, title?: string) => ({ content_type: "text" as const, title: title?.trim() || DEFAULT_OPT_IN_BUTTON, payload: `GET:${key}` });
 const followedButton = (key: string) => ({ content_type: "text" as const, title: "Je suis abonné ✅", payload: `GET:${key}` });
-// If Instagram refuses the button on the private reply, the plain-text retry asks for a reply instead.
+// If Instagram refuses the button on the private reply (400), the plain-text fallback asks for a reply instead.
 const replyHint = "Réponds à ce message pour recevoir le lien 🔗";
 
 type CommentValue = {
@@ -227,15 +227,13 @@ async function answerOptIn(account: Account, sender: string, key: string, rule: 
   console.log("Sent link message");
 }
 
-/** The 2nd DM: the link message, with an "open website" button if the rule has one (plain text if Instagram refuses it). */
+/**
+ * The 2nd DM: the link message, with an "open website" button if the rule has one. No text fallback if the button is
+ * refused: only a refused quick reply gets one (lib/ig.ts). The refusal is logged by the guard; the link stays
+ * pending, so the person can tap again.
+ */
 async function sendLink(account: Account, to: string, rule: Rule) {
-  if (rule.linkUrl) {
-    try {
-      return await sendLinkButton(to, rule.linkMessage, rule.linkButtonText || DEFAULT_LINK_BUTTON, rule.linkUrl);
-    } catch (e) {
-      console.warn("Link button failed, sending the link as text:", e);
-    }
-  }
+  if (rule.linkUrl) return sendLinkButton(to, rule.linkMessage, rule.linkButtonText || DEFAULT_LINK_BUTTON, rule.linkUrl);
   await sendDM(account.igId, to, linkAsText(rule));
 }
 

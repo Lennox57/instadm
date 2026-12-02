@@ -91,9 +91,10 @@ test("kill switch", async () => {
 });
 
 test("403 window slides over 1 hour and restarts when the kill switch is turned off", async () => {
-  assert.deepEqual(await recordSend(true, T), { sends: 1, forbidden: 1 });
-  assert.deepEqual(await recordSend(false, T + 1), { sends: 2, forbidden: 1 });
-  assert.deepEqual(await recordSend(false, T + HOUR), { sends: 2, forbidden: 0 });
+  assert.deepEqual(await recordSend("forbidden", T), { sends: 1, forbidden: 1, errors: 1 });
+  assert.deepEqual(await recordSend("ok", T + 1), { sends: 2, forbidden: 1, errors: 1 });
+  assert.deepEqual(await recordSend("error", T + 2), { sends: 3, forbidden: 1, errors: 2 });
+  assert.deepEqual(await recordSend("ok", T + HOUR), { sends: 3, forbidden: 0, errors: 1 });
   await setKill(false);
-  assert.deepEqual(await recordSend(true, T + HOUR + 1), { sends: 1, forbidden: 1 });
+  assert.deepEqual(await recordSend("forbidden", T + HOUR + 1), { sends: 1, forbidden: 1, errors: 1 });
 });

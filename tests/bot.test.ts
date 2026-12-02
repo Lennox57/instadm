@@ -205,7 +205,7 @@ test("unknown or forged button payload is ignored", async () => {
   assert.equal(calls.length, 0);
 });
 
-test("link button: tap -> 2nd DM with an open-website button; refused -> text with the URL", async () => {
+test("link button: tap -> 2nd DM with an open-website button; refused -> no text fallback, link stays pending", async () => {
   rules["111"] = rule({ linkMessage: "Ton quiz est prêt 👇", linkUrl: "https://lecadranlibre.com/quiz", linkButtonText: "Faire le quiz" });
   await comment("111", "TEST-LCL");
   await tap("GET:111");
@@ -215,8 +215,9 @@ test("link button: tap -> 2nd DM with an open-website button; refused -> text wi
   linkButtonRefused = true;
   await comment("111", "TEST-LCL", undefined, "user2");
   await tap("GET:111", "user2");
-  assert.deepEqual(calls[1], ["dm", "user2", "Ton quiz est prêt 👇\n\nhttps://lecadranlibre.com/quiz", undefined]);
-  assert.deepEqual(events["111"].map((e) => e.status), ["button_sent", "link_sent", "button_sent", "link_sent"]);
+  assert.equal(calls.length, 1, "only the first DM: the refused link button is not resent as text");
+  assert.equal(pending.user2, "111");
+  assert.deepEqual(events["111"].map((e) => e.status), ["button_sent", "link_sent", "button_sent"]);
 });
 
 test("next-reel rule: attaches to the first new reel commented, then ignores the reels after it", async () => {
