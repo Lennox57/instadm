@@ -88,7 +88,7 @@ export async function resetPageToken() {
 }
 
 const call = async <T>(path: string, init?: RequestInit): Promise<T> => rawCall<T>(path, await token(), init);
-/** A read whose failures are monitored (Sentry for 400/403/429, simplechat:errors:reads), without any auto-kill. */
+/** A read whose failures are monitored (Sentry for 400/403/429, simplechat:errors:reads:<day>), without any auto-kill. */
 const read = <T>(path: string): Promise<T> => guardedRead(() => call<T>(path), path);
 
 export async function getInstagramAccount() {
@@ -182,18 +182,37 @@ function sendMessage(_igId: string, recipient: object, text: string, quickReplie
 export const sendDM = (igId: string, igsid: string, text: string, quickReplies?: QuickReply[]) =>
   sendMessage(igId, { id: igsid }, text, quickReplies);
 
+/**
+ * Meta refused the "open website" button (400). The one documented exception to "no retry on a 4xx" besides the
+ * private reply's quick reply: Meta can refuse a URL button for technical reasons (domain, length, template). The
+ * text fallback (lib/bot.ts, sendLink) keeps the link delivered to the person who just opted in. Not extended to
+ * other 4xx (403, 429...), nor to quick replies or plain text DMs.
+ */
+export class UrlButtonRejected extends Error {
+  readonly meta: MetaError;
+  constructor(meta: MetaError) {
+    super(`URL button rejected by Meta: ${meta.message}`, { cause: meta });
+    this.meta = meta;
+  }
+}
+
+type Message = { attachment?: { type?: string; payload?: { buttons?: { type?: string }[] } } };
+const hasUrlButton = (m: Message) => m.attachment?.type === "template" && !!m.attachment.payload?.buttons?.some((b) => b.type === "web_url");
+
 /** A DM with an "open website" button under the text (button template; only after the user messaged us). */
-export const sendLinkButton = (igsid: string, text: string, title: string, url: string) =>
-  send("/me/messages", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      recipient: { id: igsid },
-      message: {
-        attachment: { type: "template", payload: { template_type: "button", text, buttons: [{ type: "web_url", url, title }] } },
-      },
-    }),
-  });
+export async function sendLinkButton(igsid: string, text: string, title: string, url: string) {
+  const message = { attachment: { type: "template", payload: { template_type: "button", text, buttons: [{ type: "web_url", url, title }] } } };
+  try {
+    return await send("/me/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ recipient: { id: igsid }, message }),
+    });
+  } catch (e) {
+    if (e instanceof MetaError && e.status === 400 && hasUrlButton(message)) throw new UrlButtonRejected(e);
+    throw e;
+  }
+}
 
 /** Public reply under a comment (needs instagram_manage_comments). */
 export const replyToComment = (commentId: string, message: string) =>

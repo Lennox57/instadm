@@ -101,7 +101,7 @@ export async function guardedSend<T>(send: () => Promise<T>, path: string): Prom
 
 /**
  * A read from Meta (follow check, media). A 400/403/429 goes to Sentry like a send's; every failure adds one to
- * simplechat:errors:reads. Reads never count toward the kill switch.
+ * simplechat:errors:reads:<day>. Reads never count toward the kill switch.
  */
 export async function guardedRead<T>(read: () => Promise<T>, path: string): Promise<T> {
   if (!isHardened()) return read();

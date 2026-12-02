@@ -12,13 +12,27 @@ let bound: Record<string, string> = {};
 let seen = new Set<string>();
 let media: Record<string, { timestamp: string; media_type: string }> = {};
 let buttonRefused = false;
-let linkButtonRefused = false;
+let linkButtonRefused: false | 400 | 403 = false; // how Meta refuses the URL button
+let follows = true;
+let quickDmRefused = false; // a DM with quick replies (follow first) refused with a 400
+const sentryEvents: { message: string; extra?: Record<string, unknown> }[] = [];
 let jobs: Record<string, object> = {};
 let scheduled: { id: string; dueAt: number }[] = [];
 let queueDown = false;
 let kill = false;
 let slotFull: "hour" | "day" | null = null;
 let slots: boolean[] = []; // one entry per DM slot requested: was it forced?
+
+class UrlButtonRejected extends Error {
+  readonly meta: { status: number; message: string; body: unknown; request?: { traceId?: string } };
+  constructor(meta: UrlButtonRejected["meta"]) {
+    super(`URL button rejected by Meta: ${meta.message}`);
+    this.meta = meta;
+  }
+}
+mock.module("../lib/alerts.ts", {
+  namedExports: { alert: async (_level: string, message: string, extra?: Record<string, unknown>) => void sentryEvents.push({ message, extra }) },
+});
 
 const record = (name: string) => async (...args: unknown[]) => void calls.push([name, ...args]);
 
@@ -32,13 +46,20 @@ mock.module("../lib/ig.ts", {
       calls.push(["privateReply", commentId, text, button]);
       return "button";
     },
-    sendDM: async (_igId: string, to: string, text: string, quick?: unknown[]) => void calls.push(["dm", to, text, quick]),
+    sendDM: async (_igId: string, to: string, text: string, quick?: unknown[]) => {
+      if (quick && quickDmRefused) throw Object.assign(new Error("Instagram API 400: quick reply refused"), { status: 400 });
+      calls.push(["dm", to, text, quick]);
+    },
+    // Same shape as lib/ig.ts: a 400 on the URL button comes back as UrlButtonRejected, anything else as is.
     sendLinkButton: async (to: string, text: string, title: string, url: string) => {
-      if (linkButtonRefused) throw new Error("Instagram API 400: template refused");
+      if (linkButtonRefused === 400)
+        throw new UrlButtonRejected({ status: 400, message: "Instagram API 400", body: { code: 100, error_subcode: 2018278, message: "Invalid URL", fbtrace_id: "Tr4ce" } });
+      if (linkButtonRefused === 403) throw Object.assign(new Error("Instagram API 403: forbidden"), { status: 403 });
       calls.push(["linkButton", to, text, title, url]);
     },
+    UrlButtonRejected,
     replyToComment: record("publicReply"),
-    followsMe: async () => true,
+    followsMe: async () => follows,
   },
 });
 const rule = (over: object = {}) => ({
@@ -112,6 +133,9 @@ beforeEach(() => {
   media = {};
   buttonRefused = false;
   linkButtonRefused = false;
+  quickDmRefused = false;
+  follows = true;
+  sentryEvents.length = 0;
   jobs = {};
   scheduled = [];
   queueDown = false;
@@ -205,19 +229,47 @@ test("unknown or forged button payload is ignored", async () => {
   assert.equal(calls.length, 0);
 });
 
-test("link button: tap -> 2nd DM with an open-website button; refused -> no text fallback, link stays pending", async () => {
+test("link button: tap -> 2nd DM with an open-website button", async () => {
   rules["111"] = rule({ linkMessage: "Ton quiz est prêt 👇", linkUrl: "https://lecadranlibre.com/quiz", linkButtonText: "Faire le quiz" });
   await comment("111", "TEST-LCL");
   await tap("GET:111");
   assert.deepEqual(calls[1], ["linkButton", "user1", "Ton quiz est prêt 👇", "Faire le quiz", "https://lecadranlibre.com/quiz"]);
+  assert.deepEqual(sentryEvents, []);
+});
 
-  calls.length = 0;
-  linkButtonRefused = true;
-  await comment("111", "TEST-LCL", undefined, "user2");
-  await tap("GET:111", "user2");
-  assert.equal(calls.length, 1, "only the first DM: the refused link button is not resent as text");
-  assert.equal(pending.user2, "111");
-  assert.deepEqual(events["111"].map((e) => e.status), ["button_sent", "link_sent", "button_sent"]);
+test("URL button refused with a 400 -> one text fallback with the link in clear, sendLink_url_button_rejected in Sentry", async () => {
+  rules["111"] = rule({ linkMessage: "Ton quiz est prêt 👇", linkUrl: "https://lecadranlibre.com/quiz", linkButtonText: "Faire le quiz" });
+  linkButtonRefused = 400;
+  await comment("111", "TEST-LCL");
+  await tap("GET:111");
+  assert.deepEqual(calls.slice(1), [["dm", "user1", "Ton quiz est prêt 👇\n\nhttps://lecadranlibre.com/quiz", undefined]]);
+  assert.deepEqual(events["111"].map((e) => e.status), ["button_sent", "link_sent"]);
+  assert.equal(pending.user1, undefined);
+  assert.deepEqual(sentryEvents, [
+    { message: "sendLink_url_button_rejected", extra: { status: 400, meta_error_code: 100, meta_error_subcode: 2018278, meta_error_message: "Invalid URL", trace_id: "Tr4ce" } },
+  ]);
+});
+
+test("URL button refused with a 403 -> no text fallback, link stays pending", async () => {
+  rules["111"] = rule({ linkMessage: "Ton quiz est prêt 👇", linkUrl: "https://lecadranlibre.com/quiz" });
+  linkButtonRefused = 403;
+  await comment("111", "TEST-LCL");
+  await tap("GET:111");
+  assert.equal(calls.length, 1, "only the first DM");
+  assert.equal(pending.user1, "111");
+  assert.deepEqual(events["111"].map((e) => e.status), ["button_sent"]);
+  assert.deepEqual(sentryEvents, []);
+});
+
+test("quick reply refused with a 400 (follow-first DM) -> no URL-button text fallback", async () => {
+  rules["111"] = rule({ followGate: true, linkUrl: "https://lecadranlibre.com/quiz" });
+  quickDmRefused = true;
+  follows = false;
+  await comment("111", "TEST-LCL");
+  await tap("GET:111");
+  assert.equal(calls.length, 1, "neither the link nor its text version went out");
+  assert.equal(pending.user1, "111");
+  assert.deepEqual(sentryEvents, []);
 });
 
 test("next-reel rule: attaches to the first new reel commented, then ignores the reels after it", async () => {

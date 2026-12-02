@@ -16,8 +16,11 @@ const ops = {
   zcount: (k: string, min: number, max: number | string) => [...z(k).values()].filter((s) => s >= min && s <= num(max)).length,
   zrem: (k: string, m: string) => Number(z(k).delete(m)),
   pexpire: () => 1,
+  incr: (k: string) => (kv[k] = Number(kv[k] ?? 0) + 1),
+  expire: (k: string, seconds: number) => ((ttls[k] = seconds), 1),
 };
 const kv: Record<string, unknown> = {};
+const ttls: Record<string, number> = {};
 class FakeRedis {
   get = async (k: string) => kv[k] ?? null;
   del = async (...keys: string[]) => {
@@ -43,7 +46,7 @@ class FakeRedis {
   }
 }
 mock.module("@upstash/redis", { namedExports: { Redis: FakeRedis } });
-const { getKill, recordSend, setKill, takeDmSlot } = await import("../lib/store.ts");
+const { getKill, recordReadError, recordSend, setKill, takeDmSlot } = await import("../lib/store.ts");
 
 const T = Date.parse("2026-12-01T11:00:00Z");
 const HOUR = 3_600_000;
@@ -97,4 +100,13 @@ test("403 window slides over 1 hour and restarts when the kill switch is turned 
   assert.deepEqual(await recordSend("ok", T + HOUR), { sends: 3, forbidden: 0, errors: 1 });
   await setKill(false);
   assert.deepEqual(await recordSend("forbidden", T + HOUR + 1), { sends: 1, forbidden: 1, errors: 1 });
+});
+
+test("read errors: one key per UTC day, 7-day TTL", async () => {
+  assert.equal(await recordReadError(T), 1);
+  assert.equal(await recordReadError(T + 1000), 2);
+  assert.equal(await recordReadError(T + 24 * HOUR), 1, "next day, new key");
+  assert.equal(kv["simplechat:errors:reads:2026-12-01"], 2);
+  assert.equal(ttls["simplechat:errors:reads:2026-12-01"], 604800);
+  assert.equal(ttls["simplechat:errors:reads:2026-12-02"], 604800);
 });

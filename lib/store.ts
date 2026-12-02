@@ -201,8 +201,16 @@ export async function recordSend(outcome: SendOutcome, now = Date.now()) {
   return { sends: r[r.length - 3], forbidden: r[r.length - 2], errors: r[r.length - 1] };
 }
 
-/** Failed reads from Meta (follow check, media): a running total, for visibility only. Never turns the kill switch on. */
-export const recordReadError = () => redis.incr("simplechat:errors:reads");
+/**
+ * Failed reads from Meta (follow check, media), one key per UTC day (simplechat:errors:reads:YYYY-MM-DD) kept 7 days.
+ * For visibility only: never turns the kill switch on. Returns that day's count.
+ */
+export const READ_ERRORS_TTL = 7 * 24 * 60 * 60;
+export async function recordReadError(now = Date.now()) {
+  const key = `simplechat:errors:reads:${new Date(now).toISOString().slice(0, 10)}`;
+  const [count] = (await redis.multi().incr(key).expire(key, READ_ERRORS_TTL).exec()) as [number, number];
+  return count;
+}
 
 // Kill switch: "1" = nothing is sent. Can also be set by hand in the Upstash console.
 const KILL = "simplechat:kill";

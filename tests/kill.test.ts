@@ -317,3 +317,22 @@ test("flag off: reads are not monitored", async () => {
   assert.equal(readErrors, 0);
   assert.equal(captured.length, 0);
 });
+
+test("URL button refused with a 400 -> UrlButtonRejected (bot.ts falls back to text); 403 or quick-reply 400 -> plain error", async () => {
+  respond = refuse(400);
+  const e = await ig.sendLinkButton("u", "x", "t", "https://a.test").catch((err) => err);
+  assert.ok(e instanceof ig.UrlButtonRejected);
+  assert.deepEqual(e.meta.body, { message: "no", code: 10, fbtrace_id: "tr" });
+  assert.equal(sent.length, 1, "ig.ts itself sends nothing more");
+
+  respond = refuse(403);
+  const e403 = await ig.sendLinkButton("u", "x", "t", "https://a.test").catch((err) => err);
+  assert.ok(!(e403 instanceof ig.UrlButtonRejected));
+  assert.match(e403.message, /Instagram API 403/);
+
+  sent.length = 0;
+  respond = refuse(400);
+  const quick = await ig.sendDM("ig", "u", "x", [button]).catch((err) => err);
+  assert.ok(!(quick instanceof ig.UrlButtonRejected));
+  assert.equal(sent.length, 1, "a quick-reply DM refused with a 400 is not retried");
+});

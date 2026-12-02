@@ -1,6 +1,7 @@
+import { alert } from "./alerts";
 import { dmPool } from "./dmVariants";
 import { killed, SendBlocked } from "./guard";
-import { followsMe, replyToComment, sendDM, sendLinkButton, sendPrivateReply } from "./ig";
+import { followsMe, replyToComment, sendDM, sendLinkButton, sendPrivateReply, UrlButtonRejected } from "./ig";
 import { blackoutResume, inBlackout, isHardened, nextSendAt } from "./hardened";
 import { mediaInfo } from "./media";
 import { enqueue } from "./queue";
@@ -228,12 +229,27 @@ async function answerOptIn(account: Account, sender: string, key: string, rule: 
 }
 
 /**
- * The 2nd DM: the link message, with an "open website" button if the rule has one. No text fallback if the button is
- * refused: only a refused quick reply gets one (lib/ig.ts). The refusal is logged by the guard; the link stays
- * pending, so the person can tap again.
+ * The 2nd DM: the link message, with an "open website" button if the rule has one.
+ * Documented exception to "no retry on a 4xx": Meta can refuse a URL button for technical reasons (domain, length,
+ * template). The text fallback keeps the link delivered to the person who just opted in. Only a 400 on the URL button
+ * (UrlButtonRejected, lib/ig.ts) gets it: not extended to other 4xx (403, 429...) nor to quick replies.
  */
 async function sendLink(account: Account, to: string, rule: Rule) {
-  if (rule.linkUrl) return sendLinkButton(to, rule.linkMessage, rule.linkButtonText || DEFAULT_LINK_BUTTON, rule.linkUrl);
+  if (rule.linkUrl) {
+    try {
+      return await sendLinkButton(to, rule.linkMessage, rule.linkButtonText || DEFAULT_LINK_BUTTON, rule.linkUrl);
+    } catch (e) {
+      if (!(e instanceof UrlButtonRejected)) throw e;
+      const meta = (e.meta.body ?? {}) as { code?: number; error_subcode?: number; message?: string; fbtrace_id?: string };
+      await alert("warning", "sendLink_url_button_rejected", {
+        status: e.meta.status,
+        meta_error_code: meta.code,
+        meta_error_subcode: meta.error_subcode,
+        meta_error_message: meta.message,
+        trace_id: meta.fbtrace_id ?? e.meta.request?.traceId,
+      });
+    }
+  }
   await sendDM(account.igId, to, linkAsText(rule));
 }
 
