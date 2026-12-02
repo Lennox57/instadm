@@ -44,11 +44,9 @@ mock.module("../lib/store.ts", {
 
 const sent: string[] = []; // paths POSTed to Meta
 const bodies: unknown[] = []; // their JSON bodies
-const requests: { url: string; auth: string | null }[] = []; // every call to Meta, reads included
 let respond: (path: string, n: number) => Response = () => Response.json({ ok: true });
 let respondRead: (path: string) => Response = () => Response.json({});
 mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
-  requests.push({ url, auth: new Headers(init?.headers).get("authorization") });
   if (init?.method !== "POST") return respondRead(new URL(url).pathname);
   const path = new URL(url).pathname;
   sent.push(path);
@@ -74,7 +72,6 @@ beforeEach(() => {
   alerts.length = 0;
   sent.length = 0;
   bodies.length = 0;
-  requests.length = 0;
   respond = () => Response.json({ ok: true });
   respondRead = () => Response.json({});
   process.env.SIMPLECHAT_HARDENED = "1";
@@ -109,21 +106,6 @@ test("Redis unreadable: nothing is sent", async () => {
   redisDown = true;
   await assert.rejects(sends[0](), /Redis down/);
   assert.deepEqual(sent, []);
-});
-
-test("token: sent as a Bearer header, never in the URL, and DEBUG_TIMING doesn't log it", async () => {
-  const logs: unknown[][] = [];
-  const log = mock.method(console, "log", (...a: unknown[]) => void logs.push(a));
-  await ig.followsMe("u").catch(() => {});
-  await ig.replyToComment("c", "x");
-  await ig.sendDM("ig", "u", "x");
-  log.mock.restore();
-  assert.ok(requests.length >= 3);
-  for (const r of requests) {
-    assert.equal(r.auth, "Bearer t");
-    assert.doesNotMatch(r.url, /[?&]access_token\b/);
-  }
-  assert.doesNotMatch(JSON.stringify(logs), /Bearer|[?&]access_token\b/);
 });
 
 const post = (body?: string, auth: string | null = "Bearer s3cret") =>

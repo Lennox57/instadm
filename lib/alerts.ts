@@ -1,5 +1,5 @@
-// Sentry alerts. Messages and Meta refusals only: no default integrations, no tracing, no breadcrumbs, because request
-// headers carry the access token and logs can carry commenter data. Everything sent goes through scrub() first.
+// Sentry alerts. Messages and Meta refusals only: no default integrations, no tracing, no breadcrumbs, because Meta
+// URLs carry the access token and logs can carry commenter data. Everything sent goes through scrub() first.
 import * as Sentry from "@sentry/node";
 
 // ─── Scrubber ────────────────────────────────────────────────────────────

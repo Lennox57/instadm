@@ -225,7 +225,7 @@ The app acts as your Facebook Page, so it needs a **Page access token**. A Page 
 
 Run this in a terminal, pasting the long-lived token where shown. The leading space keeps the token out of your shell history in most shells:
 ```bash
- curl -s -H "Authorization: Bearer PASTE_LONG_LIVED_TOKEN_HERE" "https://graph.facebook.com/v27.0/me/accounts?fields=name,access_token,instagram_business_account"
+ curl -s "https://graph.facebook.com/v27.0/me/accounts?fields=name,access_token,instagram_business_account&access_token=PASTE_LONG_LIVED_TOKEN_HERE"
 ```
 In the output, find the Page whose `instagram_business_account` is your Instagram account, and copy its **`access_token`**. That's your Page token.
 
