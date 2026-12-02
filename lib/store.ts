@@ -201,6 +201,9 @@ export async function recordSend(outcome: SendOutcome, now = Date.now()) {
   return { sends: r[r.length - 3], forbidden: r[r.length - 2], errors: r[r.length - 1] };
 }
 
+/** Failed reads from Meta (follow check, media): a running total, for visibility only. Never turns the kill switch on. */
+export const recordReadError = () => redis.incr("simplechat:errors:reads");
+
 // Kill switch: "1" = nothing is sent. Can also be set by hand in the Upstash console.
 const KILL = "simplechat:kill";
 export const getKill = async () => String(await redis.get(KILL)) === "1";

@@ -48,6 +48,9 @@ export const MAX_DMS_PER_HOUR = 8;
 export const MAX_DMS_PER_DAY = 50;
 
 // ─── 403 monitoring ──────────────────────────────────────────────────────
-/** Above this share of sends refused with a 403 over the last hour, the kill switch turns itself on. */
+/** Above this share of sends refused with a 403 over the last hour, the kill switch turns itself on... */
 export const MAX_FORBIDDEN_RATE = 0.05;
-export const tooManyForbidden = (sends: number, forbidden: number) => sends > 0 && forbidden / sends > MAX_FORBIDDEN_RATE;
+/** ...once the hour holds at least this many sends: below that, one 403 would be enough to stop everything. */
+export const MIN_SENDS_FOR_KILL = 20;
+export const tooManyForbidden = (sends: number, forbidden: number) =>
+  sends >= MIN_SENDS_FOR_KILL && forbidden / sends > MAX_FORBIDDEN_RATE;

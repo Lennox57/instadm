@@ -3,7 +3,8 @@
 // IG_ACCESS_TOKEN may be either that Page token or a user token (Facebook Login for Business). For a user token
 // we look up /me/accounts and swap in the token of the first Page that has a linked Instagram account.
 import { createHash } from "node:crypto";
-import { guardedSend, MetaError } from "./guard";
+import { registerSecret } from "./alerts";
+import { guardedRead, guardedSend, MetaError, type MetaRequest } from "./guard";
 import { clearCachedPageToken, getCachedPageToken, setCachedPageToken } from "./store";
 
 const GRAPH = "https://graph.facebook.com/v27.0";
@@ -18,8 +19,24 @@ async function rawCall<T>(path: string, token: string, init?: RequestInit): Prom
   // DEBUG_TIMING: method, path without its query, status and time only. Never the headers.
   if (timing) console.log(`[meta] ${init?.method ?? "GET"} ${path.split("?")[0]} ${res.status} ${Math.round(performance.now() - t)}ms`);
   const body = await res.json().catch(() => ({}));
-  if (!res.ok || body.error) throw new MetaError(res.status, `Instagram API ${res.status}: ${JSON.stringify(body.error ?? body)}`, body.error ?? body);
+  if (!res.ok || body.error)
+    throw new MetaError(res.status, `Instagram API ${res.status}: ${JSON.stringify(body.error ?? body)}`, body.error ?? body, describe(path, init, res));
   return body as T;
+}
+
+/** The ids a failed call was about, for Sentry: the comment and recipient of a message, the comment of a reply. */
+function describe(path: string, init: RequestInit | undefined, res: Response): MetaRequest {
+  const endpoint = path.split("?")[0];
+  let recipient: { id?: string; comment_id?: string } | undefined;
+  try {
+    recipient = typeof init?.body === "string" ? JSON.parse(init.body).recipient : undefined;
+  } catch {}
+  return {
+    endpoint,
+    commentId: recipient?.comment_id ?? endpoint.match(/^\/(\d+)\/replies$/)?.[1],
+    recipientId: recipient?.id,
+    traceId: res.headers.get("x-fb-trace-id") ?? undefined,
+  };
 }
 
 type PageAccount = { id: string; name: string; access_token?: string; instagram_business_account?: { id: string; username?: string } };
@@ -48,8 +65,13 @@ function token(): Promise<string> {
     const page = (async () => {
       const envHash = createHash("sha256").update(env).digest("hex");
       const stored = await getCachedPageToken().catch(() => null);
-      if (stored?.envHash === envHash) return stored.token;
+      // The Page token differs from IG_ACCESS_TOKEN when that is a user token: the Sentry scrubber must know it too.
+      if (stored?.envHash === envHash) {
+        registerSecret(stored.token);
+        return stored.token;
+      }
       const resolved = await resolvePageToken(env);
+      registerSecret(resolved);
       await setCachedPageToken({ envHash, token: resolved }, PAGE_TOKEN_TTL).catch((e) => console.warn("Page token cache write failed:", e));
       return resolved;
     })();
@@ -66,9 +88,11 @@ export async function resetPageToken() {
 }
 
 const call = async <T>(path: string, init?: RequestInit): Promise<T> => rawCall<T>(path, await token(), init);
+/** A read whose failures are monitored (Sentry for 400/403/429, simplechat:errors:reads), without any auto-kill. */
+const read = <T>(path: string): Promise<T> => guardedRead(() => call<T>(path), path);
 
 export async function getInstagramAccount() {
-  const r = await call<{ id: string; instagram_business_account?: { id: string; username: string } }>(
+  const r = await read<{ id: string; instagram_business_account?: { id: string; username: string } }>(
     "/me?fields=id,instagram_business_account{id,username}",
   );
   const ig = r.instagram_business_account;
@@ -96,7 +120,7 @@ export type Media = {
 const MEDIA_FIELDS = "id,media_type,thumbnail_url,media_url,permalink,timestamp,comments_count,caption";
 
 /** One post by id, or undefined if it was deleted. */
-export const getMedia = (id: string) => call<Media>(`/${id}?fields=${MEDIA_FIELDS}`).catch(() => undefined);
+export const getMedia = (id: string) => read<Media>(`/${id}?fields=${MEDIA_FIELDS}`).catch(() => undefined);
 
 /** All videos/reels, newest first. Slow (one sequential call per 50 posts): go through lib/media.ts, which caches it. */
 export async function listVideos(igId: string) {
@@ -104,7 +128,7 @@ export async function listVideos(igId: string) {
   let after = "";
   // shortcut: stops at 500 posts; add a "load more" if the account grows past that.
   for (let page = 0; page < 10; page++) {
-    const r = await call<{ data: Media[]; paging?: { cursors?: { after?: string }; next?: string } }>(
+    const r = await read<{ data: Media[]; paging?: { cursors?: { after?: string }; next?: string } }>(
       `/${igId}/media?fields=${MEDIA_FIELDS}&limit=50${
         after ? `&after=${after}` : ""
       }`,
@@ -194,5 +218,5 @@ export async function sendPrivateReply(igId: string, commentId: string, text: st
 
 /** Needs the user to have messaged us first (tapping our quick reply counts). */
 export const followsMe = async (igsid: string) =>
-  (await call<{ is_user_follow_business?: boolean }>(`/${igsid}?fields=is_user_follow_business`)).is_user_follow_business ===
+  (await read<{ is_user_follow_business?: boolean }>(`/${igsid}?fields=is_user_follow_business`)).is_user_follow_business ===
   true;

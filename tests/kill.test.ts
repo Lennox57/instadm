@@ -6,12 +6,16 @@ let kill = false;
 let redisDown = false;
 let totals = { sends: 0, forbidden: 0, errors: 0 };
 let recordFails = false;
+let readErrors = 0;
+type Captured = { error: Error; c: { level: string; tags: Record<string, string>; contexts: { meta: Record<string, unknown> }; extra: { meta_body: unknown } } };
+const captured: Captured[] = [];
 const alerts: { message: string; level: string; severity: string; extra?: Record<string, unknown> }[] = [];
 mock.module("@sentry/node", {
   namedExports: {
     initWithoutDefaultIntegrations: () => {},
     captureMessage: (message: string, c: { level: string; tags: { severity: string }; extra?: Record<string, unknown> }) =>
       void alerts.push({ message, level: c.level, severity: c.tags.severity, extra: c.extra }),
+    captureException: (error: Error, c: Captured["c"]) => void captured.push({ error, c }),
     flush: async () => true,
   },
 });
@@ -31,6 +35,7 @@ mock.module("../lib/store.ts", {
       kill = on;
       return was;
     },
+    recordReadError: async () => ++readErrors,
     getCachedPageToken: async () => null,
     setCachedPageToken: async () => {},
     clearCachedPageToken: async () => {},
@@ -41,9 +46,10 @@ const sent: string[] = []; // paths POSTed to Meta
 const bodies: unknown[] = []; // their JSON bodies
 const requests: { url: string; auth: string | null }[] = []; // every call to Meta, reads included
 let respond: (path: string, n: number) => Response = () => Response.json({ ok: true });
+let respondRead: (path: string) => Response = () => Response.json({});
 mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
   requests.push({ url, auth: new Headers(init?.headers).get("authorization") });
-  if (init?.method !== "POST") return Response.json({});
+  if (init?.method !== "POST") return respondRead(new URL(url).pathname);
   const path = new URL(url).pathname;
   sent.push(path);
   bodies.push(init.body ? JSON.parse(String(init.body)) : undefined);
@@ -52,7 +58,7 @@ mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
 mock.method(console, "warn", () => {});
 mock.method(console, "error", () => {});
 
-Object.assign(process.env, { IG_ACCESS_TOKEN: "t", SENTRY_DSN: "https://k@example.test/1", ADMIN_SECRET: "s3cret" });
+Object.assign(process.env, { IG_ACCESS_TOKEN: "t", SENTRY_DSN: "https://k@example.test/1", ADMIN_SECRET: "s3cret", META_APP_SECRET: "appsecret42" });
 const ig = await import("../lib/ig.ts");
 const { SendBlocked } = await import("../lib/guard.ts");
 ig.retryPolicy.delayMs = 1;
@@ -63,11 +69,14 @@ beforeEach(() => {
   redisDown = false;
   totals = { sends: 0, forbidden: 0, errors: 0 };
   recordFails = false;
+  readErrors = 0;
+  captured.length = 0;
   alerts.length = 0;
   sent.length = 0;
   bodies.length = 0;
   requests.length = 0;
   respond = () => Response.json({ ok: true });
+  respondRead = () => Response.json({});
   process.env.SIMPLECHAT_HARDENED = "1";
 });
 
@@ -181,8 +190,9 @@ for (const status of [403, 429, 404])
     await assert.rejects(sends[3](), new RegExp(`Instagram API ${status}`));
     assert.equal(sent.length, 1);
     assert.deepEqual(totals, { sends: 1, forbidden: Number(status === 403), errors: 1 });
-    const warning = alerts.find((a) => a.message.includes("refused by Meta"));
-    assert.deepEqual(warning?.extra, { status, endpoint: "/me/messages", meta: { message: "no", code: 10, fbtrace_id: "tr" } });
+    assert.equal(captured.length, 1);
+    assert.deepEqual(captured[0].c.extra.meta_body, { message: "no", code: 10, fbtrace_id: "tr" });
+    assert.equal(captured[0].c.tags.meta_status, String(status));
   });
 
 test("400 on a send without a quick reply (link button, public reply): not retried", async () => {
@@ -238,4 +248,72 @@ test("monitoring failure doesn't turn a sent DM into an error; flag off counts n
   await assert.rejects(sends[0](), /403/);
   assert.deepEqual(totals, { sends: 0, forbidden: 0, errors: 0 });
   assert.equal(kill, false);
+});
+
+test("fewer than 20 sends in the hour: 403s don't trip the switch, whatever the ratio", async () => {
+  totals = { sends: 17, forbidden: 17, errors: 17 };
+  respond = refuse(403);
+  await assert.rejects(sends[0](), /403/); // 18 of 18
+  await assert.rejects(sends[0](), /403/); // 19 of 19
+  assert.equal(kill, false);
+  await assert.rejects(sends[0](), /403/); // 20 of 20
+  assert.equal(kill, true);
+});
+
+test("Meta refusal in Sentry: exception with the full context, recipient id cut", async () => {
+  respond = () =>
+    Response.json(
+      { error: { message: "Rate limited", type: "OAuthException", code: 4, error_subcode: 2207051, fbtrace_id: "AbC123" } },
+      { status: 429 },
+    );
+  await assert.rejects(ig.sendDM("ig", "17841400000098765", "x"));
+  await assert.rejects(ig.sendPrivateReply("ig", "18000000000000001", "x", button, "y"));
+  await assert.rejects(ig.replyToComment("18000000000000002", "x"));
+  assert.deepEqual(
+    captured.map((x) => x.c.contexts.meta),
+    [
+      { status: 429, endpoint: "/me/messages", recipient_id_partial: "…8765", meta_error_code: 4, meta_error_message: "Rate limited", meta_error_type: "OAuthException", trace_id: "AbC123" },
+      { status: 429, endpoint: "/me/messages", comment_id: "18000000000000001", meta_error_code: 4, meta_error_message: "Rate limited", meta_error_type: "OAuthException", trace_id: "AbC123" },
+      { status: 429, endpoint: "/{id}/replies", comment_id: "18000000000000002", meta_error_code: 4, meta_error_message: "Rate limited", meta_error_type: "OAuthException", trace_id: "AbC123" },
+    ].map((c) => ({ comment_id: undefined, recipient_id_partial: undefined, ...c })),
+  );
+  assert.ok(captured.every((x) => x.c.level === "error" && x.c.tags.meta_kind === "send"));
+  assert.deepEqual(captured[0].c.extra.meta_body, { message: "Rate limited", type: "OAuthException", code: 4, error_subcode: 2207051, fbtrace_id: "AbC123" });
+});
+
+test("scrubber: no token or secret reaches Sentry, in the message, context, body or stack", async () => {
+  const leak = `t s3cret appsecret42 https://graph.facebook.com/v27.0/me?access_token=EAAxyz&x=1 Authorization: Bearer EAAother`;
+  respond = () => Response.json({ error: { message: leak, type: leak, code: 1, fbtrace_id: "t" } }, { status: 400 });
+  await assert.rejects(ig.replyToComment("c", "x"));
+  respond = () => Response.json({ error: { message: "x", code: 1 } }, { status: 403 });
+  totals = { sends: 30, forbidden: 30, errors: 30 };
+  await assert.rejects(ig.sendDM("ig", "u", leak)); // trips the switch: the critical alert is scrubbed too
+  const sentToSentry = JSON.stringify([captured.map((x) => [x.error.message, x.error.stack, x.c]), alerts]);
+  for (const secret of ["s3cret", "appsecret42", "EAAxyz", "EAAother", "access_token=E", "Bearer E"])
+    assert.ok(!sentToSentry.includes(secret), `${secret} leaked`);
+  assert.ok(sentToSentry.includes("[Filtered]"));
+});
+
+test("reads: 400/403/429 captured as read errors, every failure counted in simplechat:errors:reads, no auto-kill", async () => {
+  for (const status of [400, 403, 429, 403, 403]) {
+    respondRead = refuse(status);
+    await assert.rejects(ig.followsMe("17841400000012345"));
+  }
+  assert.equal(await ig.getMedia("17900000000000001"), undefined, "a media read still returns undefined on failure");
+  respondRead = refuse(404);
+  await assert.rejects(ig.followsMe("u"));
+  assert.equal(readErrors, 7);
+  assert.equal(captured.length, 6, "the 404 is counted, not captured");
+  assert.ok(captured.every((x) => x.c.tags.meta_kind === "read"));
+  assert.equal(captured[0].c.contexts.meta.endpoint, "/{id}");
+  assert.deepEqual(totals, { sends: 0, forbidden: 0, errors: 0 }, "reads are not sends");
+  assert.equal(kill, false);
+});
+
+test("flag off: reads are not monitored", async () => {
+  delete process.env.SIMPLECHAT_HARDENED;
+  respondRead = refuse(403);
+  await assert.rejects(ig.followsMe("u"));
+  assert.equal(readErrors, 0);
+  assert.equal(captured.length, 0);
 });

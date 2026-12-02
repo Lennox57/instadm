@@ -72,8 +72,10 @@ test("a rule's single message is completed to 5; 3 or more of its own are kept a
 test("403 rate: strictly more than 5%", () => {
   assert.equal(tooManyForbidden(0, 0), false);
   assert.equal(tooManyForbidden(20, 1), false, "exactly 5%");
-  assert.equal(tooManyForbidden(19, 1), true);
-  assert.equal(tooManyForbidden(1, 1), true);
+  assert.equal(tooManyForbidden(20, 2), true);
+  assert.equal(tooManyForbidden(19, 1), false, "fewer than 20 sends");
+  assert.equal(tooManyForbidden(19, 19), false, "fewer than 20 sends, even all refused");
+  assert.equal(tooManyForbidden(1, 1), false);
   assert.equal(tooManyForbidden(100, 5), false);
   assert.equal(tooManyForbidden(100, 6), true);
 });

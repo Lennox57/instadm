@@ -353,7 +353,8 @@ Off by default. `SIMPLECHAT_HARDENED=1` turns all of them on; redeploy after cha
   ```bash
   curl -X POST https://your-app.vercel.app/api/admin/kill -H "Authorization: Bearer $ADMIN_SECRET" -d '{"on": true}'   # false to resume, no body to toggle
   ```
-- **403 monitoring:** if more than 5% of the sends of the last hour were refused by Meta with a 403, a critical Sentry alert (level `fatal`, tag `severity: critical`) is raised and the kill switch turns on until you turn it off. There is no minimum number of sends: below 20 sends in the hour, a single 403 is enough.
+- **403 monitoring:** if more than 5% of the sends of the last hour were refused by Meta with a 403, and the hour holds at least 20 sends, a critical Sentry alert (level `fatal`, tag `severity: critical`) is raised and the kill switch turns on until you turn it off.
+- **Meta errors in Sentry:** every send refused with a 4xx (400, 403, 429...) and every read (follow check, media) refused with a 400, 403 or 429 is captured as a Sentry exception, with Meta's error code, message, type and trace id, the endpoint, the comment id and the last 4 characters of the recipient id. `IG_ACCESS_TOKEN`, the Page token, `META_APP_SECRET`/`APP_SECRET` and `ADMIN_SECRET` are removed from everything sent to Sentry. Failed reads also add one to the Redis counter `simplechat:errors:reads` (visibility only: reads never turn the kill switch on).
 
 ---
 
