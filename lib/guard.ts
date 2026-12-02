@@ -1,6 +1,8 @@
 // Last checks around every call to Meta (lib/ig.ts). Inert unless SIMPLECHAT_HARDENED=1.
 import { alert, captureMetaError, maskToken, type MetaContext } from "./alerts";
 import {
+  type AppUsage,
+  type BucUsage,
   backoffMs,
   isHardened,
   MAX_CALLS_PER_HOUR,
@@ -41,7 +43,14 @@ export class SendPaused extends SendBlocked {
 }
 
 /** What was asked of Meta, for the Sentry context. Ids only: no message text. */
-export type MetaRequest = { endpoint: string; commentId?: string; recipientId?: string; traceId?: string };
+export type MetaRequest = {
+  endpoint: string;
+  commentId?: string;
+  recipientId?: string;
+  traceId?: string;
+  appUsage?: AppUsage | null; // usage headers on the failed response
+  bucUsage?: BucUsage | null;
+};
 
 type MetaErrorBody = { message?: string; type?: string; code?: number; error_subcode?: number; fbtrace_id?: string };
 
@@ -79,8 +88,17 @@ export function metaContext(e: MetaError, path: string): MetaContext {
     meta_error_message: body.message,
     meta_error_type: body.type,
     trace_id: body.fbtrace_id ?? r?.traceId,
+    app_call_count: r?.appUsage?.call_count,
+    buc_call_count: r?.bucUsage?.call_count,
+    call_count_at_time: maxOf(r?.appUsage?.call_count, r?.bucUsage?.call_count),
+    estimated_time_to_regain_access: r?.bucUsage?.estimated_time_to_regain_access,
   };
 }
+
+const maxOf = (...n: (number | undefined)[]) => {
+  const known = n.filter((x): x is number => x !== undefined);
+  return known.length ? Math.max(...known) : undefined;
+};
 
 // ─── Rate limits ─────────────────────────────────────────────────────────
 /**

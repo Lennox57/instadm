@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import { maskToken, registerSecret, scrub } from "./alerts";
 import { guardedRead, guardedSend, MetaError, observeMetaResponse, type MetaRequest } from "./guard";
+import { parseAppUsage, parseBucUsage } from "./hardened";
 import { clearCachedPageToken, getCachedPageToken, setCachedPageToken } from "./store";
 
 const GRAPH = "https://graph.facebook.com/v27.0";
@@ -65,6 +66,8 @@ function describe(path: string, init: RequestInit | undefined, res: Response): M
     commentId: recipient?.comment_id ?? endpoint.match(/^\/(\d+)\/replies$/)?.[1],
     recipientId: recipient?.id,
     traceId: res.headers.get("x-fb-trace-id") ?? undefined,
+    appUsage: parseAppUsage(res.headers.get("x-app-usage")),
+    bucUsage: parseBucUsage(res.headers.get("x-business-use-case-usage")),
   };
 }
 

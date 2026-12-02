@@ -279,7 +279,15 @@ test("Meta refusal in Sentry: exception with the full context, recipient id cut"
       { status: 429, endpoint: "/me/messages", recipient_id_partial: "…8765", meta_error_code: 100, meta_error_message: "Rate limited", meta_error_type: "OAuthException", trace_id: "AbC123" },
       { status: 429, endpoint: "/me/messages", comment_id: "18000000000000001", meta_error_code: 100, meta_error_message: "Rate limited", meta_error_type: "OAuthException", trace_id: "AbC123" },
       { status: 429, endpoint: "/{id}/replies", comment_id: "18000000000000002", meta_error_code: 100, meta_error_message: "Rate limited", meta_error_type: "OAuthException", trace_id: "AbC123" },
-    ].map((c) => ({ comment_id: undefined, recipient_id_partial: undefined, ...c })),
+    ].map((c) => ({
+      comment_id: undefined,
+      recipient_id_partial: undefined,
+      app_call_count: undefined,
+      buc_call_count: undefined,
+      call_count_at_time: undefined,
+      estimated_time_to_regain_access: undefined,
+      ...c,
+    })),
   );
   assert.ok(captured.every((x) => x.c.level === "error" && x.c.tags.meta_kind === "send"));
   assert.deepEqual(captured[0].c.extra.meta_body, { message: "Rate limited", type: "OAuthException", code: 100, error_subcode: 2207051, fbtrace_id: "AbC123" });
@@ -492,4 +500,40 @@ test("flag off: no call counted, no pause, even with usage at 100%", async () =>
   await assert.rejects(sends[0](), /Instagram API 400/);
   assert.equal(sent.length, 3);
   assert.deepEqual([pause, strikes, calls.count], [null, 0, 0]);
+});
+
+// ─── Meta error categories in Sentry ─────────────────────────────────────
+test("(#4), (#10), (#80004): distinct Sentry categories, with error_code, call_count_at_time, estimated_time_to_regain_access", async () => {
+  const usageHeaders = {
+    "x-app-usage": '{"call_count":97,"total_time":40,"total_cputime":35}',
+    "x-business-use-case-usage": '{"178":[{"type":"instagram","call_count":88,"total_time":5,"total_cputime":5,"estimated_time_to_regain_access":14}]}',
+  };
+  for (const [code, status] of [[4, 400], [10, 403], [80004, 400], [100, 400]]) {
+    pause = null;
+    respond = () => Response.json({ error: { message: `error ${code}`, type: "OAuthException", code } }, { status, headers: usageHeaders });
+    await assert.rejects(sends[0]());
+  }
+  assert.deepEqual(
+    captured.map((x) => [x.c.tags.meta_error_category, x.c.tags.error_code, x.c.tags.call_count_at_time, x.c.tags.estimated_time_to_regain_access]),
+    [
+      ["rate_limit_app", "4", "97", "14"],
+      ["permission_denied", "10", "97", "14"],
+      ["rate_limit_business_use_case", "80004", "97", "14"],
+      ["other", "100", "97", "14"],
+    ],
+  );
+  const fingerprints = captured.map((x) => (x.c as unknown as { fingerprint: string[] }).fingerprint);
+  assert.deepEqual(fingerprints.slice(0, 3), [["meta", "rate_limit_app"], ["meta", "permission_denied"], ["meta", "rate_limit_business_use_case"]]);
+  assert.equal(fingerprints[3][0], "meta");
+  assert.equal(fingerprints[3].length, 5, "other errors keep the status/endpoint/code grouping");
+  assert.deepEqual(
+    [captured[0].c.contexts.meta.app_call_count, captured[0].c.contexts.meta.buc_call_count, captured[0].c.contexts.meta.call_count_at_time],
+    [97, 88, 97],
+  );
+});
+
+test("no usage headers on the error: tags say unknown", async () => {
+  respond = () => Response.json({ error: { message: "x", code: 10 } }, { status: 403 });
+  await assert.rejects(sends[0]());
+  assert.deepEqual([captured[0].c.tags.call_count_at_time, captured[0].c.tags.estimated_time_to_regain_access], ["unknown", "unknown"]);
 });
