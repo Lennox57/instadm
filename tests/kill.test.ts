@@ -11,6 +11,7 @@ let pause: { until: number; reason: string } | null = null;
 let strikes = 0;
 let calls = { count: 0, oldest: null as number | null };
 let usage: { app?: object; buc?: object } = {};
+const recentErrors: [string, Record<string, unknown>][] = [];
 type Captured = { error: Error; c: { level: string; tags: Record<string, string>; contexts: { meta: Record<string, unknown> }; extra: { meta_body: unknown } } };
 const captured: Captured[] = [];
 type SentryOptions = { beforeSend: (e: object) => object; beforeBreadcrumb: (b: object) => object };
@@ -53,6 +54,7 @@ mock.module("../lib/store.ts", {
       return true;
     },
     rateLimitStrike: async () => ++strikes,
+    recordMetaError: async (category: string, e: Record<string, unknown>) => void recentErrors.push([category, e]),
     getCachedPageToken: async () => null,
     setCachedPageToken: async () => {},
     clearCachedPageToken: async () => {},
@@ -90,6 +92,7 @@ beforeEach(() => {
   strikes = 0;
   calls = { count: 0, oldest: null };
   usage = {};
+  recentErrors.length = 0;
   captured.length = 0;
   alerts.length = 0;
   sent.length = 0;
@@ -530,6 +533,20 @@ test("(#4), (#10), (#80004): distinct Sentry categories, with error_code, call_c
     [captured[0].c.contexts.meta.app_call_count, captured[0].c.contexts.meta.buc_call_count, captured[0].c.contexts.meta.call_count_at_time],
     [97, 88, 97],
   );
+});
+
+test("each Meta error lands in its category's recent list, without user ids or token", async () => {
+  respond = (_p, _n, url) => Response.json({ error: { message: `limit for ${url}`, type: "OAuthException", code: 4, fbtrace_id: "Z" } }, { status: 400 });
+  await assert.rejects(ig.sendDM("ig", "17841400000098765", "x"));
+  respondRead = () => Response.json({ error: { message: "nope", code: 10 } }, { status: 403 });
+  await assert.rejects(ig.followsMe("17841400000012345"));
+  assert.deepEqual(recentErrors.map(([c, e]) => [c, e.kind, e.code, e.endpoint]), [
+    ["rate_limit_app", "send", 4, "/me/messages"],
+    ["permission_denied", "read", 10, "/{id}"],
+  ]);
+  const stored = JSON.stringify(recentErrors);
+  assert.ok(!stored.includes("98765") && !stored.includes("12345"), "no user ids");
+  assert.match(stored, /access_token=\*\*\*MASKED\*\*\*/);
 });
 
 test("no usage headers on the error: tags say unknown", async () => {

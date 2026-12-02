@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Redis } from "@upstash/redis";
+import type { MetaErrorCategory } from "./alerts";
 import { BACKOFF_RESET_MS, type AppUsage, type BucUsage } from "./hardened";
 import type { Media } from "./ig";
 import { freshCount, migrateRule, type DmEvent, type RuleScope } from "./util";
@@ -244,6 +245,29 @@ export async function extendPause(pause: Pause, now = Date.now()) {
 export async function rateLimitStrike() {
   const [strike] = (await redis.multi().incr("simplechat:ratelimit:strikes").pexpire("simplechat:ratelimit:strikes", BACKOFF_RESET_MS).exec()) as [number, number];
   return strike;
+}
+
+// The last Meta errors of each category (lib/alerts.ts), newest first, for GET /api/admin/usage. No user ids.
+export type RecentMetaError = {
+  at: number;
+  kind: "send" | "read";
+  status: number;
+  code?: number;
+  type?: string;
+  message?: string;
+  endpoint: string;
+  trace_id?: string;
+  call_count_at_time?: number;
+};
+export const RECENT_ERRORS = 10;
+export const META_ERROR_LISTS: readonly MetaErrorCategory[] = ["rate_limit_app", "permission_denied", "rate_limit_business_use_case", "other"];
+export async function recordMetaError(category: MetaErrorCategory, e: RecentMetaError) {
+  const key = `meta_errors:${category}`;
+  await redis.multi().lpush(key, e).ltrim(key, 0, RECENT_ERRORS - 1).expire(key, WEEK).exec();
+}
+export async function recentMetaErrors() {
+  const lists = await Promise.all(META_ERROR_LISTS.map((c) => redis.lrange<RecentMetaError>(`meta_errors:${c}`, 0, RECENT_ERRORS - 1)));
+  return Object.fromEntries(META_ERROR_LISTS.map((c, i) => [c, lists[i]])) as Record<MetaErrorCategory, RecentMetaError[]>;
 }
 
 // Kill switch: "1" = nothing is sent. Can also be set by hand in the Upstash console.

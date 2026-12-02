@@ -17,6 +17,8 @@ const ops = {
   zrem: (k: string, m: string) => Number(z(k).delete(m)),
   pexpire: (k: string, ms: number) => ((ttls[k] = ms / 1000), 1),
   incr: (k: string) => (kv[k] = Number(kv[k] ?? 0) + 1),
+  lpush: (k: string, v: unknown) => ((kv[k] = [v, ...((kv[k] as unknown[]) ?? [])]), (kv[k] as unknown[]).length),
+  ltrim: (k: string, start: number, stop: number) => ((kv[k] = ((kv[k] as unknown[]) ?? []).slice(start, stop + 1)), "OK"),
   zrange: (k: string, min: number, max: number | string, o: { offset: number; count: number; withScores: boolean }) =>
     [...z(k)]
       .filter(([, sc]) => sc >= min && sc <= num(max))
@@ -45,6 +47,7 @@ class FakeRedis {
     return o?.get ? before : "OK";
   };
   zrem = async (k: string, m: string) => ops.zrem(k, m);
+  lrange = async (k: string, start: number, stop: number) => ((kv[k] as unknown[]) ?? []).slice(start, stop + 1);
   multi() {
     const queue: (() => unknown)[] = [];
     const tx: Record<string, unknown> = { exec: async () => queue.map((run) => run()) };
@@ -53,7 +56,7 @@ class FakeRedis {
   }
 }
 mock.module("@upstash/redis", { namedExports: { Redis: FakeRedis } });
-const { extendPause, getKill, getPause, metaCalls, rateLimitStrike, recordMetaCall, recordReadError, recordSend, sendCounts, setKill } =
+const { extendPause, getKill, getPause, metaCalls, rateLimitStrike, recentMetaErrors, recordMetaCall, recordMetaError, recordReadError, recordSend, sendCounts, setKill } =
   await import("../lib/store.ts");
 
 const T = Date.parse("2026-12-01T11:00:00Z");
@@ -123,4 +126,14 @@ test("read errors: one key per UTC day, 7-day TTL", async () => {
   assert.equal(kv["simplechat:errors:reads:2026-12-01"], 2);
   assert.equal(ttls["simplechat:errors:reads:2026-12-01"], 604800);
   assert.equal(ttls["simplechat:errors:reads:2026-12-02"], 604800);
+});
+
+test("recent Meta errors: the last 10 per category, newest first, kept a week", async () => {
+  for (let i = 0; i < 12; i++) await recordMetaError("rate_limit_app", { at: T + i, kind: "send", status: 400, code: 4, endpoint: "/me/messages" });
+  await recordMetaError("permission_denied", { at: T, kind: "read", status: 403, code: 10, endpoint: "/{id}" });
+  const recent = await recentMetaErrors();
+  assert.deepEqual(recent.rate_limit_app.map((e) => e.at - T), [11, 10, 9, 8, 7, 6, 5, 4, 3, 2]);
+  assert.equal(recent.permission_denied.length, 1);
+  assert.deepEqual([recent.rate_limit_business_use_case, recent.other], [[], []]);
+  assert.equal(ttls["meta_errors:rate_limit_app"], 7 * 24 * 3600);
 });

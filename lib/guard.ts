@@ -1,5 +1,5 @@
 // Last checks around every call to Meta (lib/ig.ts). Inert unless SIMPLECHAT_HARDENED=1.
-import { alert, captureMetaError, maskToken, type MetaContext } from "./alerts";
+import { alert, captureMetaError, maskToken, metaErrorCategory, scrub, type MetaContext } from "./alerts";
 import {
   type AppUsage,
   type BucUsage,
@@ -22,6 +22,7 @@ import {
   metaCalls,
   rateLimitStrike,
   recordMetaCall,
+  recordMetaError,
   recordReadError,
   recordSend,
   saveAppUsage,
@@ -149,6 +150,24 @@ export async function observeMetaResponse(headers: Headers, errorCode?: number, 
   }
 }
 
+/** Sentry, plus the list of recent errors of its category (GET /api/admin/usage). Never throws. */
+async function reportMetaError(kind: "send" | "read", e: MetaError, path: string) {
+  const context = metaContext(e, path);
+  await captureMetaError(kind, e, context, e.body);
+  const recent = {
+    at: Date.now(),
+    kind,
+    status: context.status,
+    code: context.meta_error_code,
+    type: context.meta_error_type,
+    message: context.meta_error_message,
+    endpoint: context.endpoint,
+    trace_id: context.trace_id,
+    call_count_at_time: context.call_count_at_time,
+  };
+  await recordMetaError(metaErrorCategory(context.meta_error_code), scrub(recent)).catch((err) => console.error("Recent error record failed:", err));
+}
+
 /** Is the kill switch on? Warns in Sentry if so. If Redis can't be read this throws: no send without knowing. */
 export async function killed() {
   if (!isHardened() || !(await getKill())) return false;
@@ -192,7 +211,7 @@ export async function guardedSend<T>(send: () => Promise<T>, path: string): Prom
     return result;
   } catch (e) {
     if (isRefusal(e)) {
-      await captureMetaError("send", e, metaContext(e, path), e.body);
+      await reportMetaError("send", e, path);
       await monitor(e.status === 403 ? "forbidden" : "error");
     } else {
       // Network failure or 5xx (already retried once): it may have gone out, so it counts as a send, not an error.
@@ -211,7 +230,7 @@ export async function guardedRead<T>(read: () => Promise<T>, path: string): Prom
   try {
     return await read();
   } catch (e) {
-    if (e instanceof MetaError && CAPTURED_ON_READS.has(e.status)) await captureMetaError("read", e, metaContext(e, path), e.body);
+    if (e instanceof MetaError && CAPTURED_ON_READS.has(e.status)) await reportMetaError("read", e, path);
     await recordReadError().catch((err) => console.error("Read error count failed:", err));
     throw e;
   }
