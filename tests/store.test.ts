@@ -15,8 +15,14 @@ const ops = {
   zcard: (k: string) => z(k).size,
   zcount: (k: string, min: number, max: number | string) => [...z(k).values()].filter((s) => s >= min && s <= num(max)).length,
   zrem: (k: string, m: string) => Number(z(k).delete(m)),
-  pexpire: () => 1,
+  pexpire: (k: string, ms: number) => ((ttls[k] = ms / 1000), 1),
   incr: (k: string) => (kv[k] = Number(kv[k] ?? 0) + 1),
+  zrange: (k: string, min: number, max: number | string, o: { offset: number; count: number; withScores: boolean }) =>
+    [...z(k)]
+      .filter(([, sc]) => sc >= min && sc <= num(max))
+      .sort((a, b) => a[1] - b[1])
+      .slice(o.offset, o.offset + o.count)
+      .flatMap(([m, sc]) => (o.withScores ? [m, sc] : [m])),
   expire: (k: string, seconds: number) => ((ttls[k] = seconds), 1),
 };
 const kv: Record<string, unknown> = {};
@@ -32,9 +38,10 @@ class FakeRedis {
     return had;
   };
   // Upstash parses values as JSON on the way out: "1" comes back as the number 1.
-  set = async (k: string, v: string, o?: { get?: boolean }) => {
+  set = async (k: string, v: unknown, o?: { get?: boolean; px?: number; ex?: number }) => {
     const before = kv[k] ?? null;
-    kv[k] = JSON.parse(v);
+    kv[k] = typeof v === "string" ? JSON.parse(v) : v;
+    if (o?.px) ttls[k] = o.px / 1000;
     return o?.get ? before : "OK";
   };
   zrem = async (k: string, m: string) => ops.zrem(k, m);
@@ -46,40 +53,47 @@ class FakeRedis {
   }
 }
 mock.module("@upstash/redis", { namedExports: { Redis: FakeRedis } });
-const { getKill, recordReadError, recordSend, setKill, takeDmSlot } = await import("../lib/store.ts");
+const { extendPause, getKill, getPause, metaCalls, rateLimitStrike, recordMetaCall, recordReadError, recordSend, sendCounts, setKill } =
+  await import("../lib/store.ts");
 
 const T = Date.parse("2026-12-01T11:00:00Z");
 const HOUR = 3_600_000;
 beforeEach(() => {
   for (const k of Object.keys(zsets)) delete zsets[k];
+  for (const k of Object.keys(kv)) delete kv[k];
 });
 
-test("8 DMs per sliding hour, per account", async () => {
-  for (let i = 0; i < 8; i++) assert.equal(await takeDmSlot("a", { now: T + i * 1000 }), null);
-  assert.equal(await takeDmSlot("a", { now: T + 9000 }), "hour");
-  assert.equal(zsets["dm_sent:a"].size, 8, "a refused send takes no slot");
-  assert.equal(await takeDmSlot("b", { now: T + 9000 }), null, "another account has its own window");
-  assert.equal(await takeDmSlot("a", { now: T + HOUR - 1 }), "hour");
-  assert.equal(await takeDmSlot("a", { now: T + HOUR }), null, "the first slot slid out");
-  assert.equal(await takeDmSlot("a", { now: T + HOUR }), "hour");
+test("sends over the last hour and 24 hours: counted, never capped, and kept when the kill switch is turned off", async () => {
+  for (let i = 0; i < 60; i++) await recordSend("ok", T + i * 1000);
+  await recordSend("forbidden", T + 2 * HOUR);
+  assert.deepEqual(await sendCounts(T + 2 * HOUR), { hour: 1, day: 61 });
+  await setKill(false);
+  assert.deepEqual(await sendCounts(T + 2 * HOUR), { hour: 1, day: 61 });
+  assert.deepEqual(await sendCounts(T + 25 * HOUR), { hour: 0, day: 1 }, "older than 24 hours: gone");
 });
 
-test("50 DMs per sliding day", async () => {
-  for (let i = 0; i < 50; i++) assert.equal(await takeDmSlot("a", { now: T + i * 10 * 60_000 }), null);
-  const later = T + 50 * 10 * 60_000;
-  assert.equal(await takeDmSlot("a", { now: later }), "day");
-  assert.equal(await takeDmSlot("a", { now: T + 24 * HOUR }), null);
-  assert.equal(await takeDmSlot("a", { now: T + 24 * HOUR }), "day");
+test("calls to Meta over a sliding hour, with the oldest one", async () => {
+  assert.deepEqual(await metaCalls(T), { count: 0, oldest: null });
+  for (let i = 0; i < 3; i++) await recordMetaCall(T + i * 60_000);
+  assert.deepEqual(await metaCalls(T + 3 * 60_000), { count: 3, oldest: T });
+  assert.deepEqual(await metaCalls(T + HOUR), { count: 2, oldest: T + 60_000 }, "the first one left the hour");
 });
 
-test("forced slots always pass and count for the others", async () => {
-  for (let i = 0; i < 10; i++) assert.equal(await takeDmSlot("a", { force: true, now: T }), null);
-  assert.equal(await takeDmSlot("a", { now: T }), "hour");
+test("pause: only ever pushed later, with a TTL matching its end", async () => {
+  assert.equal(await getPause(), null);
+  assert.equal(await extendPause({ until: T + 5 * 60_000, reason: "a" }, T), true);
+  assert.equal(ttls["simplechat:pause"], 300);
+  assert.equal(await extendPause({ until: T + 60_000, reason: "b" }, T), false, "a shorter pause doesn't shorten it");
+  assert.deepEqual(await getPause(), { until: T + 5 * 60_000, reason: "a" });
+  assert.equal(await extendPause({ until: T + 8 * 60_000, reason: "c" }, T), true);
+  assert.equal((await getPause())?.reason, "c");
 });
 
-test("concurrent sends never exceed the limit", async () => {
-  const r = await Promise.all(Array.from({ length: 30 }, () => takeDmSlot("a", { now: T })));
-  assert.ok(r.filter((x) => x === null).length <= 8);
+test("rate-limit strikes count up and reset after a calm half hour (TTL)", async () => {
+  assert.equal(await rateLimitStrike(), 1);
+  assert.equal(await rateLimitStrike(), 2);
+  assert.equal(await rateLimitStrike(), 3);
+  assert.equal(ttls["simplechat:ratelimit:strikes"], 1800);
 });
 
 test("kill switch", async () => {

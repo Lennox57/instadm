@@ -1,7 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DM_VARIANTS, dmPool } from "../lib/dmVariants.ts";
-import { blackoutResume, inBlackout, isHardened, nextSendAt, randomDelayMs, tooManyForbidden } from "../lib/hardened.ts";
+import {
+  backoffMs,
+  blackoutResume,
+  inBlackout,
+  isHardened,
+  nextSendAt,
+  parseAppUsage,
+  parseBucUsage,
+  randomDelayMs,
+  tooManyForbidden,
+  usageOverLimit,
+} from "../lib/hardened.ts";
 
 test("flag: only exactly 1 turns the protections on", () => {
   for (const [v, on] of [["1", true], ["0", false], ["true", false], ["", false]] as const) {
@@ -82,4 +93,47 @@ test("403 rate: strictly more than 5%", () => {
   assert.equal(tooManyForbidden(1, 1), false);
   assert.equal(tooManyForbidden(100, 5), false);
   assert.equal(tooManyForbidden(100, 6), true);
+});
+
+test("x-app-usage: Meta's format, numbers as strings, other key case; missing or broken -> null", () => {
+  assert.deepEqual(parseAppUsage('{"call_count":28,"total_time":25,"total_cputime":25}'), { call_count: 28, total_time: 25, total_cputime: 25 });
+  assert.deepEqual(parseAppUsage('{"call_count":"91","total_time":"4"}'), { call_count: 91, total_time: 4, total_cputime: undefined });
+  assert.deepEqual(parseAppUsage('{"Call_Count":12}'), { call_count: 12, total_time: undefined, total_cputime: undefined });
+  for (const bad of [null, undefined, "", "not json", "[]", "null", '{"total_time":5}', '{"call_count":"abc"}'])
+    assert.equal(parseAppUsage(bad), null, String(bad));
+});
+
+test("x-business-use-case-usage: one or several businesses, array or single object; the busiest entry wins", () => {
+  const one = '{"17841400000000001":[{"type":"instagram","call_count":12,"total_cputime":3,"total_time":4,"estimated_time_to_regain_access":0}]}';
+  assert.deepEqual(parseBucUsage(one), {
+    call_count: 12,
+    total_time: 4,
+    total_cputime: 3,
+    business_id: "17841400000000001",
+    type: "instagram",
+    estimated_time_to_regain_access: 0,
+  });
+  const several = JSON.stringify({
+    a: [{ type: "pages", call_count: 40 }, { type: "instagram", call_count: 87, estimated_time_to_regain_access: 12 }],
+    b: { type: "messenger", call_count: "60" },
+  });
+  const worst = parseBucUsage(several);
+  assert.equal(worst?.call_count, 87);
+  assert.equal(worst?.business_id, "a");
+  assert.equal(worst?.estimated_time_to_regain_access, 12);
+  assert.equal(parseBucUsage('{"b":{"type":"messenger","call_count":"60"}}')?.call_count, 60);
+  for (const bad of [null, "", "nope", "{}", '{"a":[]}', '{"a":[{"type":"x"}]}', '{"a":"str"}']) assert.equal(parseBucUsage(bad), null, String(bad));
+});
+
+test("usage thresholds: app above 90%, business use case above 85%", () => {
+  const app = (call_count: number) => ({ call_count });
+  assert.equal(usageOverLimit(app(90), app(85)), null, "at the threshold: still fine");
+  assert.match(usageOverLimit(app(91), null)!, /x-app-usage call_count 91% > 90%/);
+  assert.match(usageOverLimit(null, app(86))!, /x-business-use-case-usage call_count 86% > 85%/);
+  assert.equal(usageOverLimit(null, null), null);
+});
+
+test("backoff: 1, 2, 4 then 8 minutes, and it stays at 8", () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 9].map((n) => backoffMs(n) / 60_000), [1, 2, 4, 8, 8, 8]);
+  assert.equal(backoffMs(0), 60_000);
 });

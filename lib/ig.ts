@@ -4,7 +4,7 @@
 // we look up /me/accounts and swap in the token of the first Page that has a linked Instagram account.
 import { createHash } from "node:crypto";
 import { maskToken, registerSecret, scrub } from "./alerts";
-import { guardedRead, guardedSend, MetaError, type MetaRequest } from "./guard";
+import { guardedRead, guardedSend, MetaError, observeMetaResponse, type MetaRequest } from "./guard";
 import { clearCachedPageToken, getCachedPageToken, setCachedPageToken } from "./store";
 
 const GRAPH = "https://graph.facebook.com/v27.0";
@@ -44,6 +44,8 @@ async function rawCall<T>(path: string, token: string, init?: RequestInit): Prom
   // DEBUG_TIMING: method, path without its query, status and time only.
   if (timing) console.log(`[meta] ${init?.method ?? "GET"} ${maskToken(path.split("?")[0])} ${res.status} ${Math.round(performance.now() - t)}ms`);
   const body = await res.json().catch(() => ({}));
+  // Usage headers and rate-limit errors drive the pauses (lib/guard.ts); every response counts toward the hourly cap.
+  await observeMetaResponse(res.headers, typeof body.error?.code === "number" ? body.error.code : undefined);
   if (!res.ok || body.error) {
     const error = scrub(body.error ?? body); // Meta may echo the request URL back
     throw new MetaError(res.status, `Instagram API ${res.status}: ${JSON.stringify(error)}`, error, describe(path, init, res));

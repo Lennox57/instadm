@@ -7,6 +7,10 @@ let redisDown = false;
 let totals = { sends: 0, forbidden: 0, errors: 0 };
 let recordFails = false;
 let readErrors = 0;
+let pause: { until: number; reason: string } | null = null;
+let strikes = 0;
+let calls = { count: 0, oldest: null as number | null };
+let usage: { app?: object; buc?: object } = {};
 type Captured = { error: Error; c: { level: string; tags: Record<string, string>; contexts: { meta: Record<string, unknown> }; extra: { meta_body: unknown } } };
 const captured: Captured[] = [];
 type SentryOptions = { beforeSend: (e: object) => object; beforeBreadcrumb: (b: object) => object };
@@ -38,6 +42,17 @@ mock.module("../lib/store.ts", {
       return was;
     },
     recordReadError: async () => ++readErrors,
+    recordMetaCall: async (now: number) => void (calls = { count: calls.count + 1, oldest: calls.oldest ?? now }),
+    metaCalls: async () => calls,
+    saveAppUsage: async (u: object) => void (usage.app = u),
+    saveBucUsage: async (u: object) => void (usage.buc = u),
+    getPause: async () => pause,
+    extendPause: async (p: { until: number; reason: string }) => {
+      if (pause && pause.until >= p.until) return false;
+      pause = p;
+      return true;
+    },
+    rateLimitStrike: async () => ++strikes,
     getCachedPageToken: async () => null,
     setCachedPageToken: async () => {},
     clearCachedPageToken: async () => {},
@@ -60,7 +75,7 @@ const error = mock.method(console, "error", () => {});
 
 Object.assign(process.env, { IG_ACCESS_TOKEN: "t", SENTRY_DSN: "https://k@example.test/1", ADMIN_SECRET: "s3cret", META_APP_SECRET: "appsecret42" });
 const ig = await import("../lib/ig.ts");
-const { SendBlocked } = await import("../lib/guard.ts");
+const { SendBlocked, SendPaused } = await import("../lib/guard.ts");
 ig.retryPolicy.delayMs = 1;
 const { POST } = await import("../app/api/admin/kill/route.ts");
 const { maskToken } = await import("../lib/alerts.ts");
@@ -71,6 +86,10 @@ beforeEach(() => {
   totals = { sends: 0, forbidden: 0, errors: 0 };
   recordFails = false;
   readErrors = 0;
+  pause = null;
+  strikes = 0;
+  calls = { count: 0, oldest: null };
+  usage = {};
   captured.length = 0;
   alerts.length = 0;
   sent.length = 0;
@@ -248,7 +267,7 @@ test("fewer than 20 sends in the hour: 403s don't trip the switch, whatever the 
 test("Meta refusal in Sentry: exception with the full context, recipient id cut", async () => {
   respond = () =>
     Response.json(
-      { error: { message: "Rate limited", type: "OAuthException", code: 4, error_subcode: 2207051, fbtrace_id: "AbC123" } },
+      { error: { message: "Rate limited", type: "OAuthException", code: 100, error_subcode: 2207051, fbtrace_id: "AbC123" } },
       { status: 429 },
     );
   await assert.rejects(ig.sendDM("ig", "17841400000098765", "x"));
@@ -257,13 +276,13 @@ test("Meta refusal in Sentry: exception with the full context, recipient id cut"
   assert.deepEqual(
     captured.map((x) => x.c.contexts.meta),
     [
-      { status: 429, endpoint: "/me/messages", recipient_id_partial: "…8765", meta_error_code: 4, meta_error_message: "Rate limited", meta_error_type: "OAuthException", trace_id: "AbC123" },
-      { status: 429, endpoint: "/me/messages", comment_id: "18000000000000001", meta_error_code: 4, meta_error_message: "Rate limited", meta_error_type: "OAuthException", trace_id: "AbC123" },
-      { status: 429, endpoint: "/{id}/replies", comment_id: "18000000000000002", meta_error_code: 4, meta_error_message: "Rate limited", meta_error_type: "OAuthException", trace_id: "AbC123" },
+      { status: 429, endpoint: "/me/messages", recipient_id_partial: "…8765", meta_error_code: 100, meta_error_message: "Rate limited", meta_error_type: "OAuthException", trace_id: "AbC123" },
+      { status: 429, endpoint: "/me/messages", comment_id: "18000000000000001", meta_error_code: 100, meta_error_message: "Rate limited", meta_error_type: "OAuthException", trace_id: "AbC123" },
+      { status: 429, endpoint: "/{id}/replies", comment_id: "18000000000000002", meta_error_code: 100, meta_error_message: "Rate limited", meta_error_type: "OAuthException", trace_id: "AbC123" },
     ].map((c) => ({ comment_id: undefined, recipient_id_partial: undefined, ...c })),
   );
   assert.ok(captured.every((x) => x.c.level === "error" && x.c.tags.meta_kind === "send"));
-  assert.deepEqual(captured[0].c.extra.meta_body, { message: "Rate limited", type: "OAuthException", code: 4, error_subcode: 2207051, fbtrace_id: "AbC123" });
+  assert.deepEqual(captured[0].c.extra.meta_body, { message: "Rate limited", type: "OAuthException", code: 100, error_subcode: 2207051, fbtrace_id: "AbC123" });
 });
 
 test("scrubber: no token or secret reaches Sentry, in the message, context, body or stack", async () => {
@@ -384,4 +403,93 @@ test("Sentry beforeSend / beforeBreadcrumb: URLs anywhere in the event are maske
   const out = JSON.stringify([event, crumb]);
   assert.ok(!out.includes(TOKEN), "token leaked");
   assert.equal((event as { request: { url: string } }).request.url, "https://graph.facebook.com/v27.0/me/messages?access_token=***MASKED***&x=1");
+});
+
+// ─── Rate limits from Meta's usage headers and errors ────────────────────
+const NOW = Date.parse("2026-12-02T11:00:00Z");
+const MIN = 60_000;
+const rateLimited = (code: number) => () =>
+  Response.json({ error: { message: "Application request limit reached", type: "OAuthException", code, fbtrace_id: "rl" } }, { status: 400 });
+
+for (const code of [4, 80004])
+  test(`error #${code}: exponential backoff 1, 2, 4, 8 min, sends blocked meanwhile`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: NOW });
+    const waits: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      pause = null; // the previous pause is over
+      respond = rateLimited(code);
+      await assert.rejects(sends[0](), /Instagram API 400/);
+      waits.push((pause!.until - NOW) / MIN);
+      assert.match(pause!.reason, new RegExp(`#${code}`));
+    }
+    assert.deepEqual(waits, [1, 2, 4, 8, 8]);
+    sent.length = 0;
+    respond = () => Response.json({ ok: true });
+    const e = await sends[0]().catch((err) => err);
+    assert.ok(e instanceof SendPaused && e instanceof SendBlocked);
+    assert.equal(e.until, NOW + 8 * MIN);
+    assert.equal(sent.length, 0, "nothing reaches Meta during the pause");
+    assert.ok(alerts.some((a) => /Sending paused until/.test(a.message)));
+  });
+
+test("other errors (#10, #200, 403) don't pause", async () => {
+  for (const code of [10, 200]) {
+    respond = rateLimited(code);
+    await assert.rejects(sends[0]());
+  }
+  respond = refuse(403);
+  await assert.rejects(sends[0]());
+  assert.equal(pause, null);
+  assert.equal(strikes, 0);
+});
+
+test("usage headers over the thresholds pause sending 5 minutes; under them, nothing", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const withHeaders = (headers: Record<string, string>) => () => Response.json({ ok: true }, { headers });
+  respond = withHeaders({ "x-app-usage": '{"call_count":90,"total_time":10,"total_cputime":10}', "x-business-use-case-usage": '{"1":[{"type":"instagram","call_count":85}]}' });
+  await sends[0]();
+  assert.equal(pause, null, "at the thresholds: fine");
+  assert.deepEqual(usage.app, { call_count: 90, total_time: 10, total_cputime: 10, at: NOW });
+
+  respond = withHeaders({ "x-app-usage": '{"call_count":"91"}' });
+  await sends[0]();
+  assert.equal(pause?.until, NOW + 5 * MIN);
+  assert.match(pause!.reason, /x-app-usage call_count 91% > 90%/);
+
+  pause = null;
+  respond = withHeaders({ "x-business-use-case-usage": '{"1":[{"type":"instagram","call_count":86,"estimated_time_to_regain_access":3}]}' });
+  await sends[0]();
+  assert.equal(pause?.until, NOW + 5 * MIN);
+  assert.match(pause!.reason, /x-business-use-case-usage call_count 86% > 85%/);
+  await assert.rejects(sends[0](), SendPaused);
+});
+
+test("usage headers on a read pause sends too, but reads keep going during a pause", async () => {
+  respondRead = () => Response.json({ is_user_follow_business: true }, { headers: { "x-app-usage": '{"call_count":95}' } });
+  assert.equal(await ig.followsMe("u"), true);
+  assert.ok(pause);
+  assert.equal(await ig.followsMe("u"), true, "reads are not blocked");
+  await assert.rejects(sends[0](), SendPaused);
+});
+
+test("hard cap: 200 calls to Meta in the hour (reads included) blocks sends until the oldest one leaves the hour", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  calls = { count: 199, oldest: NOW - 50 * MIN };
+  await sends[0](); // the 200th call
+  assert.equal(calls.count, 200);
+  const e = await sends[0]().catch((err) => err);
+  assert.ok(e instanceof SendPaused);
+  assert.equal(e.until, NOW + 10 * MIN);
+  assert.match(e.message, /200 calls to Meta in the last hour \(cap 200\)/);
+});
+
+test("flag off: no call counted, no pause, even with usage at 100%", async () => {
+  delete process.env.SIMPLECHAT_HARDENED;
+  respond = () => Response.json({ ok: true }, { headers: { "x-app-usage": '{"call_count":100}' } });
+  await sends[0]();
+  respond = rateLimited(4);
+  await assert.rejects(sends[0](), /Instagram API 400/);
+  await assert.rejects(sends[0](), /Instagram API 400/);
+  assert.equal(sent.length, 3);
+  assert.deepEqual([pause, strikes, calls.count], [null, 0, 0]);
 });

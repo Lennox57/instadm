@@ -20,8 +20,8 @@ let jobs: Record<string, object> = {};
 let scheduled: { id: string; dueAt: number }[] = [];
 let queueDown = false;
 let kill = false;
-let slotFull: "hour" | "day" | null = null;
-let slots: boolean[] = []; // one entry per DM slot requested: was it forced?
+let paused: { until: number; reason: string } | null = null; // rate-limit pause (lib/guard.ts)
+let pauseOnSend = 0; // > 0: the private reply throws SendPaused until this time (a pause that started meanwhile)
 
 class UrlButtonRejected extends Error {
   readonly meta: { status: number; message: string; body: unknown; request?: { traceId?: string } };
@@ -39,6 +39,7 @@ const record = (name: string) => async (...args: unknown[]) => void calls.push([
 mock.module("../lib/ig.ts", {
   namedExports: {
     sendPrivateReply: async (_igId: string, commentId: string, text: string, button: { title: string; payload: string }, fallback: string) => {
+      if (pauseOnSend) throw new SendPaused(pauseOnSend);
       if (buttonRefused) {
         calls.push(["privateText", commentId, fallback]);
         return "text";
@@ -79,10 +80,6 @@ mock.module("../lib/store.ts", {
     getRules: async () => rules,
     logEvent: async (k: string, e: { status: string }) => void (events[k] ??= []).push(e),
     firstTime: async (id: string) => (seen.has(id) ? false : (seen.add(id), true)),
-    takeDmSlot: async (_igId: string, { force = false } = {}) => {
-      slots.push(force);
-      return force ? null : slotFull;
-    },
     takeJob: async (id: string) => {
       const job = jobs[id] ?? null;
       delete jobs[id];
@@ -100,8 +97,21 @@ mock.module("../lib/store.ts", {
 });
 mock.module("../lib/media.ts", { namedExports: { mediaInfo: async (id: string) => media[id] ?? null } });
 
+class SendBlocked extends Error {}
+class SendPaused extends SendBlocked {
+  readonly until: number;
+  constructor(until: number) {
+    super("Sending paused");
+    this.until = until;
+  }
+}
 mock.module("../lib/guard.ts", {
-  namedExports: { killed: async () => process.env.SIMPLECHAT_HARDENED === "1" && kill, SendBlocked: class extends Error {} },
+  namedExports: {
+    killed: async () => process.env.SIMPLECHAT_HARDENED === "1" && kill,
+    pausedUntil: async () => (process.env.SIMPLECHAT_HARDENED === "1" ? paused : null),
+    SendBlocked,
+    SendPaused,
+  },
 });
 mock.module("../lib/queue.ts", {
   namedExports: {
@@ -140,8 +150,8 @@ beforeEach(() => {
   scheduled = [];
   queueDown = false;
   kill = false;
-  slotFull = null;
-  slots = [];
+  paused = null;
+  pauseOnSend = 0;
   delete process.env.SIMPLECHAT_HARDENED;
 });
 
@@ -363,34 +373,68 @@ test("hardened: scheduling failure is recorded as failed, not sent without delay
   assert.deepEqual(events["111"].map((e) => e.status), ["failed"]);
 });
 
-test("hardened: limit reached -> warning, skipped, no public reply, no retry", async (t) => {
+test("hardened: no fixed DM cap any more: 60 comments in an hour all get their private reply", async (t) => {
+  harden(t);
+  rules["111"] = rule();
+  for (let i = 0; i < 60; i++) await comment("111", "TEST-LCL", `c${i}`, `user${i}`);
+  for (const { id } of [...scheduled]) await runJob(id);
+  assert.equal(calls.filter((c) => c[0] === "privateReply").length, 60);
+});
+
+test("hardened: a job due during a rate-limit pause waits for its end (plus the jitter), then goes out", async (t) => {
   harden(t);
   const warn = t.mock.method(console, "warn", () => {});
-  rules["111"] = rule({ publicReplies: ["Regarde tes DM"] });
-  slotFull = "hour";
+  rules["111"] = rule();
   await comment("111", "TEST-LCL");
+  paused = { until: NOON + 5 * 60_000, reason: "x-app-usage call_count 93% > 90%" };
   await runJob("job0");
   assert.equal(calls.length, 0);
-  assert.equal(scheduled.length, 1);
-  assert.equal(pending.user1, undefined);
-  assert.match(String(warn.mock.calls[0].arguments[0]), /limit per hour/);
-  assert.deepEqual(events["111"].map((e) => e.status), ["queued", "skipped"]);
+  assert.ok(scheduled[1].dueAt >= paused.until + 3_000 && scheduled[1].dueAt <= paused.until + 10_000);
+  assert.match(String(warn.mock.calls[0].arguments[0]), /postponed.*x-app-usage/);
+  t.mock.timers.setTime(scheduled[1].dueAt);
+  paused = null;
+  await runJob("job1");
+  assert.equal(calls[0][0], "privateReply");
+  assert.deepEqual(events["111"].map((e) => e.status), ["queued", "button_sent"]);
 });
 
-test("hardened: a requested link counts in the limits but still goes out when they are full", async (t) => {
+test("hardened: a pause that starts during the send re-queues the reply instead of dropping it", async (t) => {
   harden(t);
-  rules["111"] = rule();
-  slotFull = "day";
-  await tap("GET:111");
-  assert.equal(calls[0][0], "dm");
-  assert.deepEqual(slots, [true]);
+  t.mock.method(console, "warn", () => {});
+  rules["111"] = rule({ publicReplies: ["Regarde tes DM"] });
+  await comment("111", "TEST-LCL", "c1");
+  pauseOnSend = NOON + 2 * 60_000;
+  await runJob("job0");
+  assert.equal(calls.length, 0, "no public reply either");
+  assert.ok(scheduled[1].dueAt >= pauseOnSend + 3_000 && scheduled[1].dueAt <= pauseOnSend + 10_000);
+  assert.deepEqual(events["111"].map((e) => e.status), ["queued", "queued"]);
+  pauseOnSend = 0;
+  await runJob("job1");
+  assert.deepEqual(calls.map((c) => c[0]), ["privateReply", "publicReply"]);
 });
 
-test("flag off: no DM slot is taken", async () => {
+test("hardened: taps during a pause get one answer when it ends", async (t) => {
+  harden(t);
+  t.mock.method(console, "warn", () => {});
+  rules["111"] = rule();
+  paused = { until: NOON + 8 * 60_000, reason: "Meta error #4" };
+  await tap("GET:111");
+  await tap("GET:111");
+  assert.equal(calls.length, 0);
+  assert.equal(scheduled.length, 1);
+  assert.ok(scheduled[0].dueAt >= paused.until + 3_000 && scheduled[0].dueAt <= paused.until + 10_000);
+  paused = null;
+  t.mock.timers.setTime(scheduled[0].dueAt);
+  await runJob("job0");
+  assert.deepEqual(calls.map((c) => c[0]), ["dm"]);
+});
+
+test("flag off: pauses are ignored", async () => {
+  paused = { until: Date.now() + 60_000, reason: "x" };
   rules["111"] = rule();
   await comment("111", "TEST-LCL");
   await tap("GET:111");
-  assert.deepEqual(slots, []);
+  assert.equal(calls.length, 2);
 });
 
 const NIGHT = Date.parse("2026-12-01T02:00:00Z"); // 03:00 in Paris
@@ -452,7 +496,7 @@ test("hardened: the first DM is drawn from the rule's message and the shared var
   assert.ok(texts.has("Hello amy, tu veux le lien ?"));
 });
 
-test("hardened: kill switch -> no scheduling, no queued send, no link, no slot taken", async (t) => {
+test("hardened: kill switch -> no scheduling, no queued send, no link", async (t) => {
   harden(t);
   rules["111"] = rule({ publicReplies: ["Regarde tes DM"] });
   await comment("111", "TEST-LCL"); // queued before the switch
@@ -463,7 +507,6 @@ test("hardened: kill switch -> no scheduling, no queued send, no link, no slot t
   await tap("GET:111", "user3");
   assert.equal(calls.length, 0);
   assert.equal(scheduled.length, 1);
-  assert.deepEqual(slots, []);
   assert.deepEqual(events["111"].map((e) => e.status), ["queued", "skipped", "skipped"]);
   kill = false;
   await tap("GET:111", "user3");

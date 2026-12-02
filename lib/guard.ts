@@ -1,10 +1,44 @@
 // Last checks around every call to Meta (lib/ig.ts). Inert unless SIMPLECHAT_HARDENED=1.
 import { alert, captureMetaError, maskToken, type MetaContext } from "./alerts";
-import { isHardened, MAX_FORBIDDEN_RATE, MIN_SENDS_FOR_KILL, tooManyForbidden } from "./hardened";
-import { getKill, recordReadError, recordSend, setKill, type SendOutcome } from "./store";
+import {
+  backoffMs,
+  isHardened,
+  MAX_CALLS_PER_HOUR,
+  MAX_FORBIDDEN_RATE,
+  MIN_SENDS_FOR_KILL,
+  parseAppUsage,
+  parseBucUsage,
+  RATE_LIMIT_CODES,
+  tooManyForbidden,
+  usageOverLimit,
+  USAGE_PAUSE_MS,
+} from "./hardened";
+import {
+  extendPause,
+  getKill,
+  getPause,
+  metaCalls,
+  rateLimitStrike,
+  recordMetaCall,
+  recordReadError,
+  recordSend,
+  saveAppUsage,
+  saveBucUsage,
+  setKill,
+  type SendOutcome,
+} from "./store";
 
 /** Thrown instead of sending while the kill switch is on. */
 export class SendBlocked extends Error {}
+
+/** Thrown instead of sending during a rate-limit pause. `until` = when sending may resume (ms). */
+export class SendPaused extends SendBlocked {
+  readonly until: number;
+  constructor(until: number, reason: string) {
+    super(`Sending paused until ${new Date(until).toISOString()}: ${reason}`);
+    this.until = until;
+  }
+}
 
 /** What was asked of Meta, for the Sentry context. Ids only: no message text. */
 export type MetaRequest = { endpoint: string; commentId?: string; recipientId?: string; traceId?: string };
@@ -48,6 +82,55 @@ export function metaContext(e: MetaError, path: string): MetaContext {
   };
 }
 
+// ─── Rate limits ─────────────────────────────────────────────────────────
+/**
+ * When sending may resume, or null if it may go now: a pause set from Meta's usage headers or rate-limit errors, or
+ * our own cap of MAX_CALLS_PER_HOUR calls over the last hour (then until the oldest call leaves the hour).
+ * Throws if Redis can't be read, like killed(): no send without knowing.
+ */
+export async function pausedUntil(now = Date.now()): Promise<{ until: number; reason: string } | null> {
+  if (!isHardened()) return null;
+  const [pause, calls] = await Promise.all([getPause(), metaCalls(now)]);
+  const paused = pause && pause.until > now ? pause : null;
+  const capped =
+    calls.count >= MAX_CALLS_PER_HOUR && calls.oldest !== null
+      ? { until: calls.oldest + 60 * 60_000, reason: `${calls.count} calls to Meta in the last hour (cap ${MAX_CALLS_PER_HOUR})` }
+      : null;
+  if (paused && capped) return paused.until >= capped.until ? paused : capped;
+  return paused ?? capped;
+}
+
+async function pause(until: number, reason: string, now: number) {
+  if (await extendPause({ until, reason }, now))
+    await alert("warning", `Sending paused until ${new Date(until).toISOString()}: ${reason}`, { until, reason });
+}
+
+/**
+ * Called on every response from Meta (lib/ig.ts), sends and reads: counts the call, keeps the last usage headers, and
+ * pauses sending for 5 minutes when they are over the thresholds, or with an exponential backoff (1, 2, 4, 8 min) on
+ * a rate-limit error (#4, #80004). Never throws: monitoring must not turn a response into an error.
+ */
+export async function observeMetaResponse(headers: Headers, errorCode?: number, now = Date.now()) {
+  if (!isHardened()) return;
+  try {
+    const app = parseAppUsage(headers.get("x-app-usage"));
+    const buc = parseBucUsage(headers.get("x-business-use-case-usage"));
+    const work: Promise<unknown>[] = [recordMetaCall(now)];
+    if (app) work.push(saveAppUsage({ ...app, at: now }));
+    if (buc) work.push(saveBucUsage({ ...buc, at: now }));
+    const over = usageOverLimit(app, buc);
+    if (over) work.push(pause(now + USAGE_PAUSE_MS, over, now));
+    if (errorCode !== undefined && RATE_LIMIT_CODES.includes(errorCode)) {
+      const strike = await rateLimitStrike();
+      const wait = backoffMs(strike);
+      work.push(pause(now + wait, `Meta error #${errorCode} (strike ${strike}: backoff ${wait / 60_000} min)`, now));
+    }
+    await Promise.all(work);
+  } catch (e) {
+    console.error("Meta usage monitoring failed:", e);
+  }
+}
+
 /** Is the kill switch on? Warns in Sentry if so. If Redis can't be read this throws: no send without knowing. */
 export async function killed() {
   if (!isHardened() || !(await getKill())) return false;
@@ -83,6 +166,8 @@ async function monitor(outcome: SendOutcome) {
 export async function guardedSend<T>(send: () => Promise<T>, path: string): Promise<T> {
   if (await killed()) throw new SendBlocked("Kill switch is on");
   if (!isHardened()) return send();
+  const paused = await pausedUntil();
+  if (paused) throw new SendPaused(paused.until, paused.reason);
   try {
     const result = await send();
     await monitor("ok");
