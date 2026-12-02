@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Redis } from "@upstash/redis";
-import { MAX_DMS_PER_DAY, MAX_DMS_PER_HOUR } from "./hardened";
+import type { MetaErrorCategory } from "./alerts";
+import { BACKOFF_RESET_MS, type AppUsage, type BucUsage } from "./hardened";
 import type { Media } from "./ig";
 import { freshCount, migrateRule, type DmEvent, type RuleScope } from "./util";
 
@@ -159,33 +160,14 @@ export const deleteJob = (id: string) => redis.del(`job:${id}`);
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
-/**
- * Takes one DM slot in the account's sliding windows (last hour, last 24 hours). Null = taken; otherwise the limit
- * that is full, and nothing was taken. The slot is added before counting, so concurrent sends can't exceed a limit
- * together (at worst they refuse each other). `force` always takes the slot: a link someone asked for counts but
- * is never refused.
- */
-export async function takeDmSlot(igId: string, { force = false, now = Date.now() } = {}): Promise<"hour" | "day" | null> {
-  const key = `dm_sent:${igId}`;
-  const slot = randomUUID();
-  const [, , day, hour] = (await redis
-    .multi()
-    .zremrangebyscore(key, 0, now - DAY_MS)
-    .zadd(key, { score: now, member: slot })
-    .zcard(key)
-    .zcount(key, now - HOUR_MS + 1, "+inf")
-    .pexpire(key, DAY_MS)
-    .exec()) as number[];
-  const full = day > MAX_DMS_PER_DAY ? "day" : hour > MAX_DMS_PER_HOUR ? "hour" : null;
-  if (!full || force) return null;
-  await redis.zrem(key, slot);
-  return full;
-}
-
 // Sends to Meta over the last hour, those refused with a 403, and every send refused with a 4xx (403 included).
 const SENDS = "send_outcomes:all";
 const FORBIDDEN = "send_outcomes:403";
 const ERRORS = "send_outcomes:errors";
+
+// Every send over the last 24 hours, for the usage endpoint only: no cap is derived from it any more. Kept apart from
+// SENDS, which turning the kill switch off clears.
+const SEND_LOG = "send_log";
 
 export type SendOutcome = "ok" | "forbidden" | "error";
 
@@ -193,6 +175,7 @@ export type SendOutcome = "ok" | "forbidden" | "error";
 export async function recordSend(outcome: SendOutcome, now = Date.now()) {
   const entry = { score: now, member: randomUUID() };
   const p = redis.multi();
+  p.zadd(SEND_LOG, entry).zremrangebyscore(SEND_LOG, 0, now - DAY_MS).pexpire(SEND_LOG, DAY_MS);
   p.zadd(SENDS, entry);
   if (outcome === "forbidden") p.zadd(FORBIDDEN, entry);
   if (outcome !== "ok") p.zadd(ERRORS, entry);
@@ -210,6 +193,81 @@ export async function recordReadError(now = Date.now()) {
   const key = `simplechat:errors:reads:${new Date(now).toISOString().slice(0, 10)}`;
   const [count] = (await redis.multi().incr(key).expire(key, READ_ERRORS_TTL).exec()) as [number, number];
   return count;
+}
+
+/** Sends over the last hour and the last 24 hours (observability only). */
+export async function sendCounts(now = Date.now()) {
+  const [hour, day] = (await redis.multi().zcount(SEND_LOG, now - HOUR_MS + 1, "+inf").zcount(SEND_LOG, now - DAY_MS + 1, "+inf").exec()) as number[];
+  return { hour, day };
+}
+
+// ─── Meta rate limits (lib/guard.ts) ─────────────────────────────────────
+// Calls to Meta over the last hour (reads included), for the hard cap of MAX_CALLS_PER_HOUR.
+const META_CALLS = "meta_calls";
+export async function recordMetaCall(now = Date.now()) {
+  await redis
+    .multi()
+    .zadd(META_CALLS, { score: now, member: randomUUID() })
+    .zremrangebyscore(META_CALLS, 0, now - HOUR_MS)
+    .pexpire(META_CALLS, HOUR_MS)
+    .exec();
+}
+/** Calls over the last hour, and when the oldest of them was made (null if none). */
+export async function metaCalls(now = Date.now()) {
+  const [count, oldest] = (await redis
+    .multi()
+    .zcount(META_CALLS, now - HOUR_MS + 1, "+inf")
+    .zrange(META_CALLS, now - HOUR_MS + 1, "+inf", { byScore: true, offset: 0, count: 1, withScores: true })
+    .exec()) as [number, (string | number)[]];
+  return { count, oldest: oldest.length >= 2 ? Number(oldest[1]) : null };
+}
+
+// The last usage headers Meta sent (kept a day: past that they say nothing about now).
+export type SeenUsage<T> = T & { at: number };
+export const saveAppUsage = (u: SeenUsage<AppUsage>) => redis.set("meta_usage:app", u, { ex: 24 * 60 * 60 });
+export const saveBucUsage = (u: SeenUsage<BucUsage>) => redis.set("meta_usage:buc", u, { ex: 24 * 60 * 60 });
+export const getAppUsage = () => redis.get<SeenUsage<AppUsage>>("meta_usage:app");
+export const getBucUsage = () => redis.get<SeenUsage<BucUsage>>("meta_usage:buc");
+
+// Pause: no send before `until`. Only ever pushed later, never shortened by a shorter pause.
+export type Pause = { until: number; reason: string };
+const PAUSE = "simplechat:pause";
+export const getPause = () => redis.get<Pause>(PAUSE);
+/** Returns true if the pause was set or pushed later. */
+export async function extendPause(pause: Pause, now = Date.now()) {
+  const current = await getPause();
+  if (current && current.until >= pause.until) return false;
+  await redis.set(PAUSE, pause, { px: Math.max(1, pause.until - now) });
+  return true;
+}
+
+/** One more rate-limit error from Meta: returns the strike number (1, 2, 3...), back to 1 after a calm half hour. */
+export async function rateLimitStrike() {
+  const [strike] = (await redis.multi().incr("simplechat:ratelimit:strikes").pexpire("simplechat:ratelimit:strikes", BACKOFF_RESET_MS).exec()) as [number, number];
+  return strike;
+}
+
+// The last Meta errors of each category (lib/alerts.ts), newest first, for GET /api/admin/usage. No user ids.
+export type RecentMetaError = {
+  at: number;
+  kind: "send" | "read";
+  status: number;
+  code?: number;
+  type?: string;
+  message?: string;
+  endpoint: string;
+  trace_id?: string;
+  call_count_at_time?: number;
+};
+export const RECENT_ERRORS = 10;
+export const META_ERROR_LISTS: readonly MetaErrorCategory[] = ["rate_limit_app", "permission_denied", "rate_limit_business_use_case", "other"];
+export async function recordMetaError(category: MetaErrorCategory, e: RecentMetaError) {
+  const key = `meta_errors:${category}`;
+  await redis.multi().lpush(key, e).ltrim(key, 0, RECENT_ERRORS - 1).expire(key, WEEK).exec();
+}
+export async function recentMetaErrors() {
+  const lists = await Promise.all(META_ERROR_LISTS.map((c) => redis.lrange<RecentMetaError>(`meta_errors:${c}`, 0, RECENT_ERRORS - 1)));
+  return Object.fromEntries(META_ERROR_LISTS.map((c, i) => [c, lists[i]])) as Record<MetaErrorCategory, RecentMetaError[]>;
 }
 
 // Kill switch: "1" = nothing is sent. Can also be set by hand in the Upstash console.

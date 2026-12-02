@@ -109,20 +109,55 @@ export type MetaContext = {
   meta_error_message?: string;
   meta_error_type?: string;
   trace_id?: string;
+  /** Usage Meta reported on the failed response itself (x-app-usage / x-business-use-case-usage), in %. */
+  app_call_count?: number;
+  buc_call_count?: number;
+  /** The higher of the two: how close to the limit we were when it failed. */
+  call_count_at_time?: number;
+  /** Minutes, from x-business-use-case-usage. */
+  estimated_time_to_regain_access?: number;
 };
 
-/** A refusal from Meta (send or read) as a Sentry exception, with its context and Meta's full error body. Never throws. */
+// Meta errors that each get their own Sentry category (and issue): the rate limits that pause sending and the
+// permission error. Everything else is "other", grouped by status, endpoint and code as before.
+export const META_ERROR_CATEGORIES = {
+  4: "rate_limit_app", // (#4) application request limit reached
+  10: "permission_denied", // (#10) permission denied / not allowed for this user
+  80004: "rate_limit_business_use_case", // (#80004) too many calls for the business use case
+} as const;
+export type MetaErrorCategory = (typeof META_ERROR_CATEGORIES)[keyof typeof META_ERROR_CATEGORIES] | "other";
+export const metaErrorCategory = (code?: number): MetaErrorCategory =>
+  (code !== undefined && META_ERROR_CATEGORIES[code as keyof typeof META_ERROR_CATEGORIES]) || "other";
+
+const tag = (n?: number) => (n === undefined ? "unknown" : String(n));
+
+/**
+ * A refusal from Meta (send or read) as a Sentry exception, with its context and Meta's full error body. (#4), (#10)
+ * and (#80004) are distinct categories (tag meta_error_category, one issue each). Tags error_code,
+ * call_count_at_time and estimated_time_to_regain_access on every one. Never throws.
+ */
 export async function captureMetaError(kind: "send" | "read", error: Error, context: MetaContext, body: unknown) {
   const safe = { error: scrub(error), context: scrub(context), body: scrub(body) };
-  console.warn(`[meta ${kind}] ${safe.error.message}`, safe.context);
+  const category = metaErrorCategory(context.meta_error_code);
+  console.warn(`[meta ${kind}${category === "other" ? "" : ` ${category}`}] ${safe.error.message}`, safe.context);
   try {
     if (!sentry()) return;
     Sentry.captureException(safe.error, {
-      level: "error",
-      tags: { meta_kind: kind, meta_status: String(context.status), meta_error_code: String(context.meta_error_code ?? "") },
+      level: category === "other" ? "error" : "warning",
+      tags: {
+        meta_kind: kind,
+        meta_status: String(context.status),
+        meta_error_category: category,
+        error_code: tag(context.meta_error_code),
+        call_count_at_time: tag(context.call_count_at_time),
+        estimated_time_to_regain_access: tag(context.estimated_time_to_regain_access),
+      },
       contexts: { meta: safe.context },
       extra: { meta_body: safe.body },
-      fingerprint: ["meta", kind, String(context.status), context.endpoint, String(context.meta_error_code ?? "")],
+      fingerprint:
+        category === "other"
+          ? ["meta", kind, String(context.status), context.endpoint, String(context.meta_error_code ?? "")]
+          : ["meta", category],
     });
     await Sentry.flush(2000);
   } catch (e) {

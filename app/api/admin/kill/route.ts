@@ -1,15 +1,11 @@
 import { isHardened } from "@/lib/hardened";
 import { getKill, setKill } from "@/lib/store";
-import { safeEqual } from "@/lib/util";
+import { refuseUnlessAdmin } from "@/lib/admin";
 
 // Kill switch. "Authorization: Bearer <ADMIN_SECRET>". Body {"on": true} or {"on": false} sets it; no body toggles it.
 export async function POST(req: Request) {
-  const secret = process.env.ADMIN_SECRET;
-  if (!secret) {
-    console.error("Kill switch refused: ADMIN_SECRET is not set");
-    return new Response("ADMIN_SECRET not set", { status: 500 });
-  }
-  if (!safeEqual(req.headers.get("authorization") ?? "", `Bearer ${secret}`)) return new Response("Unauthorized", { status: 401 });
+  const refused = refuseUnlessAdmin(req, "Kill switch");
+  if (refused) return refused;
 
   const raw = await req.text();
   let on: unknown;

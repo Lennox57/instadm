@@ -1,11 +1,11 @@
 import { alert } from "./alerts";
 import { dmPool } from "./dmVariants";
-import { killed, SendBlocked } from "./guard";
+import { killed, pausedUntil, SendBlocked, SendPaused } from "./guard";
 import { followsMe, replyToComment, sendDM, sendLinkButton, sendPrivateReply, UrlButtonRejected } from "./ig";
 import { blackoutResume, inBlackout, isHardened, nextSendAt } from "./hardened";
 import { mediaInfo } from "./media";
 import { enqueue } from "./queue";
-import { bindNextRule, clearPending, firstTime, getAccount, getPending, getRule, getRules, logEvent, setPending, takeDmSlot, takeJob, type Account, type CommentJob, type Rule } from "./store";
+import { bindNextRule, clearPending, firstTime, getAccount, getPending, getRule, getRules, logEvent, setPending, takeJob, type Account, type CommentJob, type Rule } from "./store";
 import { DEFAULT_LINK_BUTTON, DEFAULT_OPT_IN_BUTTON, firstDmText, isRuleKey, linkAsText, matchesKeyword, pickGlobalRule, pickVariant, ruleScope, variantId, type DmEvent, type DmStatus } from "./util";
 
 // Quick-reply titles are cut at 20 characters. Payload = "GET:<rule key>" (the media id for a one-reel rule, so
@@ -101,15 +101,9 @@ type LogStatus = (status: DmStatus, variants?: Pick<DmEvent, "dmVariant" | "repl
 type Target = Omit<CommentJob, "type">;
 
 /** The private reply to a comment, then the public reply under it. */
-async function sendFirstDm(account: Account, rule: Rule, { key, commentId, from, username }: Target, log: LogStatus) {
+async function sendFirstDm(account: Account, rule: Rule, target: Target, log: LogStatus) {
+  const { key, commentId, from, username } = target;
   if (await killed()) return log("skipped");
-  if (isHardened()) {
-    const full = await takeDmSlot(account.igId);
-    if (full) {
-      console.warn(`Private reply skipped for comment ${commentId}: DM limit per ${full} reached for account ${account.igId}`);
-      return log("skipped"); // not retried
-    }
-  }
 
   // One variant of each message, picked uniformly at random per comment. The link waits for the tap (step 2).
   const dmMessage = pickVariant(isHardened() ? dmPool(rule.dmMessages) : rule.dmMessages) ?? "";
@@ -119,6 +113,12 @@ async function sendFirstDm(account: Account, rule: Rule, { key, commentId, from,
     const sent = await sendPrivateReply(account.igId, commentId, text, linkButton(key, rule.optInButtonText), [text, replyHint].filter(Boolean).join("\n\n"));
     console.log(`Private reply ${sent === "button" ? "with button" : "as text (button refused)"} sent for comment ${commentId}, rule ${key}`);
   } catch (err) {
+    // A rate-limit pause that started meanwhile: nothing went out, so the reply waits for the end of the pause.
+    if (err instanceof SendPaused) {
+      await enqueue({ type: "comment", ...target }, nextSendAt(err.until));
+      console.warn(`Private reply for comment ${commentId} postponed: ${err.message}`);
+      return log("queued");
+    }
     await log(err instanceof SendBlocked ? "skipped" : "failed");
     throw err;
   }
@@ -146,8 +146,13 @@ export async function runJob(id: string) {
   if (!account || !process.env.IG_ACCESS_TOKEN) return console.warn(`Job ${id} skipped: Instagram not connected`);
   const rule = await getRule(job.key);
   if (!rule) return console.log(`Job ${id} skipped: no rule ${job.key}`);
-  // A late callback must not send at night either.
+  // A late callback must not send at night either, nor during a rate-limit pause: it waits, it is not dropped.
   if (inBlackout(Date.now())) return enqueue(job, nextSendAt(Date.now()));
+  const paused = await pausedUntil();
+  if (paused) {
+    console.warn(`Job ${id} postponed: sending paused until ${new Date(paused.until).toISOString()} (${paused.reason})`);
+    return enqueue(job, nextSendAt(paused.until));
+  }
   if (job.type === "tap") {
     try {
       await answerOptIn(account, job.from, job.key, rule);
@@ -197,6 +202,13 @@ async function onMessage(account: Account, e: MessagingEvent) {
     await enqueue({ type: "tap", key, from: sender }, nextSendAt(Date.now()));
     return console.log("Night blackout: the answer waits until 07:01");
   }
+  const paused = await pausedUntil();
+  if (paused) {
+    // Same as the night: several taps during one pause get one answer when it ends.
+    if (!(await firstTime(`tap:${sender}:${key}:${paused.until}`))) return console.log("Opt-in already waiting for the end of the pause");
+    await enqueue({ type: "tap", key, from: sender }, nextSendAt(paused.until));
+    return console.warn(`Opt-in answer postponed: sending paused (${paused.reason})`);
+  }
   await answerOptIn(account, sender, key, rule);
 }
 
@@ -213,15 +225,12 @@ async function answerOptIn(account: Account, sender: string, key: string, rule: 
       console.error("Follow check failed, sending link anyway:", err);
     }
     if (!follows) {
-      if (isHardened()) await takeDmSlot(account.igId, { force: true });
       await sendDM(account.igId, sender, rule.followText, [followedButton(key)]);
       await logEvent(key, { at: Date.now(), igsid: sender, status: "follow_asked" });
       return console.log("Sent follow-first message");
     }
   }
 
-  // Asked for by the person: counts in the DM limits, but is never held back by them.
-  if (isHardened()) await takeDmSlot(account.igId, { force: true });
   await sendLink(account, sender, rule);
   await clearPending(sender);
   await logEvent(key, { at: Date.now(), igsid: sender, status: "link_sent" });
