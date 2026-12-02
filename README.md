@@ -354,7 +354,7 @@ Off by default. `SIMPLECHAT_HARDENED=1` turns all of them on; redeploy after cha
   curl -X POST https://your-app.vercel.app/api/admin/kill -H "Authorization: Bearer $ADMIN_SECRET" -d '{"on": true}'   # false to resume, no body to toggle
   ```
 - **403 monitoring:** if more than 5% of the sends of the last hour were refused by Meta with a 403, and the hour holds at least 20 sends, a critical Sentry alert (level `fatal`, tag `severity: critical`) is raised and the kill switch turns on until you turn it off.
-- **Meta errors in Sentry:** every send refused with a 4xx (400, 403, 429...) and every read (follow check, media) refused with a 400, 403 or 429 is captured as a Sentry exception, with Meta's error code, message, type and trace id, the endpoint, the comment id and the last 4 characters of the recipient id. `IG_ACCESS_TOKEN`, the Page token, `META_APP_SECRET`/`APP_SECRET` and `ADMIN_SECRET` are removed from everything sent to Sentry. Failed reads also add one to the Redis counter `simplechat:errors:reads:YYYY-MM-DD` (one key per UTC day, kept 7 days; visibility only: reads never turn the kill switch on).
+- **Meta errors in Sentry:** every send refused with a 4xx (400, 403, 429...) and every read (follow check, media) refused with a 400, 403 or 429 is captured as a Sentry exception, with Meta's error code, message, type and trace id, the endpoint, the comment id and the last 4 characters of the recipient id. Tokens are masked (`access_token=***MASKED***`) and `IG_ACCESS_TOKEN`, the Page token, `META_APP_SECRET`/`APP_SECRET` and `ADMIN_SECRET` are removed from everything sent to Sentry (see [Security and privacy](#security-and-privacy)). Failed reads also add one to the Redis counter `simplechat:errors:reads:YYYY-MM-DD` (one key per UTC day, kept 7 days; visibility only: reads never turn the kill switch on).
 
 ---
 
@@ -379,6 +379,11 @@ Off by default. `SIMPLECHAT_HARDENED=1` turns all of them on; redeploy after cha
 - **Secrets live only in environment variables:** Vercel, or `.env.local` locally. The repo ignores every `.env*` file except the blank `.env.example`. Before pushing, you can double-check with `git status` that no `.env.local` is listed.
 - **Webhooks are verified** with an HMAC-SHA256 signature of the raw body, using your app secret. Unsigned or forged requests get `401`.
 - **Dashboard access:** one password, compared in constant time, and a signed, HTTP-only, secure cookie valid for 30 days.
+- **The Page token travels in the query string, by necessity.** Meta's Graph API refuses `Authorization: Bearer` for Page access tokens obtained with Facebook Login for Business (error 200 "Provide valid app ID"), so every call to `graph.facebook.com` carries `access_token=` in its URL. Masking is the defense in depth that makes up for it:
+  - the URL itself is never logged (`DEBUG_TIMING` prints the path without its query string);
+  - every error built from a Meta call (Meta's answer, network failures) has its token replaced by `access_token=***MASKED***` before it reaches the console, Sentry or the dashboard (`maskToken` in `lib/alerts.ts`, also for URL-encoded and JSON forms);
+  - everything sent to Sentry goes through a scrubber, then again through `beforeSend`/`beforeBreadcrumb` over the whole event (message, exception, `request.url`, contexts, extra, breadcrumbs), which also removes `IG_ACCESS_TOKEN`, the resolved Page token, `META_APP_SECRET`/`APP_SECRET` and `ADMIN_SECRET`;
+  - no endpoint returns or redirects to a Meta URL.
 - **If a token leaks:** generate a new Page token (step 6), update `IG_ACCESS_TOKEN`, redeploy, and change your Facebook password to invalidate the old one. To rotate `SESSION_SECRET` or `DASHBOARD_PASSWORD`, just change them and redeploy.
 - **Commenter data:** the app stores commenters' usernames, comment text and statuses (last 1,000 per reel) to show you analytics. A daily Vercel cron (`/api/cron/purge-events`) deletes events older than 30 days; it needs `CRON_SECRET` set in Vercel. Deleting an automation deletes its data. If you run this for other people, publish a privacy policy.
 

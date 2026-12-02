@@ -2,6 +2,22 @@
 // URLs carry the access token and logs can carry commenter data. Everything sent goes through scrub() first.
 import * as Sentry from "@sentry/node";
 
+// ─── Token masking ───────────────────────────────────────────────────────
+// Meta refuses `Authorization: Bearer` for Facebook Login for Business Page tokens ("Provide valid app ID"), so the
+// token has to travel in the query string (lib/ig.ts). Masking it everywhere a URL can be logged or sent is the
+// defense in depth that makes up for it.
+export const MASKED = "***MASKED***";
+
+/**
+ * Removes the value of every access_token from a URL, or from any text holding one: query parameter, URL-encoded
+ * (a `next` paging link inside another URL) or JSON field (`"access_token": "..."`, as /me/accounts returns).
+ */
+export const maskToken = (text: string) =>
+  text
+    .replace(/(access_token=)[^&\s"'<>#:,;)]+/gi, `$1${MASKED}`)
+    .replace(/(access_token%3D)(?:(?!%26)[^&\s"'<>#])+/gi, `$1${MASKED}`)
+    .replace(/("access_token"\s*:\s*")[^"]*/gi, `$1${MASKED}`);
+
 // ─── Scrubber ────────────────────────────────────────────────────────────
 const SECRET_ENVS = ["IG_ACCESS_TOKEN", "APP_SECRET", "META_APP_SECRET", "ADMIN_SECRET"];
 const FILTERED = "[Filtered]";
@@ -13,16 +29,16 @@ export function registerSecret(secret: string | undefined) {
 }
 
 function scrubString(s: string) {
+  // Whatever the value, a token in a URL or an Authorization header is dropped...
+  s = maskToken(s).replace(/(Bearer\s+)[^\s"',]+/gi, `$1${FILTERED}`);
+  // ...and the known secrets anywhere else.
   const secrets = [...SECRET_ENVS.map((k) => process.env[k]), ...extraSecrets].filter((x): x is string => !!x && x.length >= 4);
   for (const secret of secrets) {
     s = s.split(secret).join(FILTERED);
     const encoded = encodeURIComponent(secret);
     if (encoded !== secret) s = s.split(encoded).join(FILTERED);
   }
-  // Whatever the value, a token in a URL or an Authorization header is dropped.
-  return s
-    .replace(/(access_token=)[^&\s"']+/gi, `$1${FILTERED}`)
-    .replace(/(Bearer\s+)[^\s"',]+/gi, `$1${FILTERED}`);
+  return s;
 }
 
 /** Deep copy of `value` with every secret removed from its strings (URLs, headers, bodies, messages, stack traces). */
@@ -59,7 +75,10 @@ function sentry() {
       dsn,
       environment: process.env.VERCEL_ENV,
       maxBreadcrumbs: 0,
-      beforeSend: (event) => scrub(event), // second net: what we pass in is already scrubbed
+      // Second net, over the whole event (message, exception, request.url, contexts, extra, breadcrumbs): what we pass
+      // in is already scrubbed, but a URL Sentry picks up by itself must not carry the token either.
+      beforeSend: (event) => scrub(event),
+      beforeBreadcrumb: (breadcrumb) => scrub(breadcrumb),
     });
     started = true;
   }

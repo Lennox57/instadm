@@ -1,5 +1,5 @@
 // Last checks around every call to Meta (lib/ig.ts). Inert unless SIMPLECHAT_HARDENED=1.
-import { alert, captureMetaError, type MetaContext } from "./alerts";
+import { alert, captureMetaError, maskToken, type MetaContext } from "./alerts";
 import { isHardened, MAX_FORBIDDEN_RATE, MIN_SENDS_FOR_KILL, tooManyForbidden } from "./hardened";
 import { getKill, recordReadError, recordSend, setKill, type SendOutcome } from "./store";
 
@@ -30,7 +30,7 @@ export const isRefusal = (e: unknown): e is MetaError => e instanceof MetaError 
 const CAPTURED_ON_READS = new Set([400, 403, 429]);
 
 // Ids in paths become {id}, so that Sentry groups the same refusal on different comments/users together.
-const endpointOf = (path: string) => path.split("?")[0].replace(/\/\d{5,}(?=\/|$)/g, "/{id}");
+const endpointOf = (path: string) => maskToken(path.split("?")[0]).replace(/\/\d{5,}(?=\/|$)/g, "/{id}");
 const partial = (id?: string) => (id ? `…${id.slice(-4)}` : undefined);
 
 export function metaContext(e: MetaError, path: string): MetaContext {

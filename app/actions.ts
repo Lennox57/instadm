@@ -3,6 +3,7 @@
 import { timingSafeEqual, createHash, randomBytes } from "node:crypto";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
+import { maskToken } from "@/lib/alerts";
 import { getInstagramAccount, resetPageToken, subscribeWebhooks } from "@/lib/ig";
 import { clearSession, isLoggedIn, setSession } from "@/lib/session";
 import { DEFAULT_LINK_BUTTON, LINK_BUTTON_MAX, LINK_TEXT_MAX, QUICK_REPLY_MAX, RULE_SCOPES, charCount, cleanVariants, isHttpUrl, isGlobalKey, isRuleKey, ruleScope, type RuleScope } from "@/lib/util";
@@ -33,7 +34,8 @@ export async function connect(): Promise<FormState> {
     await setAccount(account);
   } catch (e) {
     console.error("Connect failed:", e);
-    return { error: e instanceof Error ? e.message : "Impossible de joindre Instagram" };
+    // Shown in the dashboard: never with a token in it (Meta URLs carry it in their query string).
+    return { error: e instanceof Error ? maskToken(e.message) : "Impossible de joindre Instagram" };
   }
   revalidatePath("/", "layout");
   return { ok: true, at: Date.now() };

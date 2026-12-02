@@ -9,10 +9,12 @@ let recordFails = false;
 let readErrors = 0;
 type Captured = { error: Error; c: { level: string; tags: Record<string, string>; contexts: { meta: Record<string, unknown> }; extra: { meta_body: unknown } } };
 const captured: Captured[] = [];
+type SentryOptions = { beforeSend: (e: object) => object; beforeBreadcrumb: (b: object) => object };
+let sentryOptions: SentryOptions | undefined;
 const alerts: { message: string; level: string; severity: string; extra?: Record<string, unknown> }[] = [];
 mock.module("@sentry/node", {
   namedExports: {
-    initWithoutDefaultIntegrations: () => {},
+    initWithoutDefaultIntegrations: (o: SentryOptions) => void (sentryOptions = o),
     captureMessage: (message: string, c: { level: string; tags: { severity: string }; extra?: Record<string, unknown> }) =>
       void alerts.push({ message, level: c.level, severity: c.tags.severity, extra: c.extra }),
     captureException: (error: Error, c: Captured["c"]) => void captured.push({ error, c }),
@@ -44,23 +46,24 @@ mock.module("../lib/store.ts", {
 
 const sent: string[] = []; // paths POSTed to Meta
 const bodies: unknown[] = []; // their JSON bodies
-let respond: (path: string, n: number) => Response = () => Response.json({ ok: true });
+let respond: (path: string, n: number, url: string) => Response = () => Response.json({ ok: true });
 let respondRead: (path: string) => Response = () => Response.json({});
 mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
   if (init?.method !== "POST") return respondRead(new URL(url).pathname);
   const path = new URL(url).pathname;
   sent.push(path);
   bodies.push(init.body ? JSON.parse(String(init.body)) : undefined);
-  return respond(path, sent.length);
+  return respond(path, sent.length, url);
 });
-mock.method(console, "warn", () => {});
-mock.method(console, "error", () => {});
+const warn = mock.method(console, "warn", () => {});
+const error = mock.method(console, "error", () => {});
 
 Object.assign(process.env, { IG_ACCESS_TOKEN: "t", SENTRY_DSN: "https://k@example.test/1", ADMIN_SECRET: "s3cret", META_APP_SECRET: "appsecret42" });
 const ig = await import("../lib/ig.ts");
 const { SendBlocked } = await import("../lib/guard.ts");
 ig.retryPolicy.delayMs = 1;
 const { POST } = await import("../app/api/admin/kill/route.ts");
+const { maskToken } = await import("../lib/alerts.ts");
 
 beforeEach(() => {
   kill = false;
@@ -317,4 +320,68 @@ test("URL button refused with a 400 -> UrlButtonRejected (bot.ts falls back to t
   const quick = await ig.sendDM("ig", "u", "x", [button]).catch((err) => err);
   assert.ok(!(quick instanceof ig.UrlButtonRejected));
   assert.equal(sent.length, 1, "a quick-reply DM refused with a 400 is not retried");
+});
+
+// ─── Token masking: the token travels in the query string (Meta refuses Bearer for FLLB Page tokens) ─────────
+const TOKEN = "EAAGpagetoken0123456789";
+
+test("maskToken: query parameter, URL-encoded and JSON forms, several in one text", () => {
+  assert.equal(
+    maskToken(`https://graph.facebook.com/v27.0/me/messages?access_token=${TOKEN}&x=1`),
+    "https://graph.facebook.com/v27.0/me/messages?access_token=***MASKED***&x=1",
+  );
+  assert.equal(maskToken(`a?fields=id&access_token=${TOKEN}`), "a?fields=id&access_token=***MASKED***");
+  assert.equal(maskToken(`next=https%3A%2F%2Fg%3Faccess_token%3D${TOKEN}%26after%3DQ`), "next=https%3A%2F%2Fg%3Faccess_token%3D***MASKED***%26after%3DQ");
+  assert.equal(maskToken(`{"id":"1","access_token": "${TOKEN}"}`), '{"id":"1","access_token": "***MASKED***"}');
+  assert.equal(maskToken(`?access_token=${TOKEN} then ?ACCESS_TOKEN=${TOKEN}#x`), "?access_token=***MASKED*** then ?ACCESS_TOKEN=***MASKED***#x");
+  assert.equal(maskToken("/me/messages?fields=access_token,name"), "/me/messages?fields=access_token,name", "a field name is not a value");
+});
+
+test("403 from Meta echoing the URL with the token: Sentry gets the URL masked, the console too", async () => {
+  respond = (_p, _n, url) =>
+    Response.json({ error: { message: `Permissions error for ${url}`, type: "OAuthException", code: 200, fbtrace_id: "Tr" } }, { status: 403 });
+  const e = await ig.sendDM("ig", "u", "x").catch((err) => err);
+  assert.match(e.message, /access_token=\*\*\*MASKED\*\*\*/, "the error itself (console, dashboard) is masked");
+  assert.equal(captured.length, 1);
+  const sentToSentry = JSON.stringify([captured[0].error.message, captured[0].error.stack, captured[0].c]);
+  assert.match(sentToSentry, /graph\.facebook\.com\/v27\.0\/me\/messages\?access_token=\*\*\*MASKED\*\*\*/);
+  assert.doesNotMatch(sentToSentry, /access_token=(?!\*\*\*MASKED)/);
+  const logged = JSON.stringify([warn.mock.calls, error.mock.calls].flat().map((c) => c.arguments.map(String)));
+  assert.doesNotMatch(logged, /access_token=(?!\*\*\*MASKED)/);
+});
+
+test("network error carrying the URL: masked, still retried once on ECONNRESET", async () => {
+  respond = (_p, _n, url) => {
+    throw new TypeError(`fetch failed: ${url}`, { cause: Object.assign(new Error(`socket hang up ${url}`), { code: "ECONNRESET" }) });
+  };
+  warn.mock.resetCalls();
+  const e = await ig.sendDM("ig", "u", "x").catch((err) => err);
+  assert.equal(sent.length, 2, "retried once");
+  assert.equal(e.name, "MetaNetworkError");
+  assert.equal(e.code, "ECONNRESET");
+  assert.equal(e.cause, undefined, "the original error, URL included, is dropped");
+  assert.match(e.message, /fetch failed: https:\/\/graph\.facebook\.com\/v27\.0\/me\/messages\?access_token=\*\*\*MASKED\*\*\*: socket hang up/);
+  const logged = JSON.stringify(warn.mock.calls.map((c) => c.arguments.map(String)));
+  assert.match(logged, /retrying once/);
+  assert.doesNotMatch(logged, /access_token=(?!\*\*\*MASKED)/);
+});
+
+test("Sentry beforeSend / beforeBreadcrumb: URLs anywhere in the event are masked", async () => {
+  await ig.sendDM("ig", "u", "x").catch(() => {}); // make sure Sentry was started
+  respond = refuse(403);
+  await ig.sendDM("ig", "u", "x").catch(() => {});
+  assert.ok(sentryOptions, "Sentry initialised");
+  const url = `https://graph.facebook.com/v27.0/me/messages?access_token=${TOKEN}&x=1`;
+  const event = sentryOptions.beforeSend({
+    message: `GET ${url}`,
+    request: { url, query_string: `access_token=${TOKEN}`, headers: { Authorization: `Bearer ${TOKEN}` } },
+    exception: { values: [{ value: `Instagram API 403 at ${url}` }] },
+    breadcrumbs: [{ category: "fetch", data: { url, method: "POST" } }],
+    contexts: { meta: { endpoint: url } },
+    extra: { meta_body: { message: url } },
+  });
+  const crumb = sentryOptions.beforeBreadcrumb({ category: "fetch", data: { url } });
+  const out = JSON.stringify([event, crumb]);
+  assert.ok(!out.includes(TOKEN), "token leaked");
+  assert.equal((event as { request: { url: string } }).request.url, "https://graph.facebook.com/v27.0/me/messages?access_token=***MASKED***&x=1");
 });

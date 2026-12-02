@@ -3,27 +3,57 @@
 // IG_ACCESS_TOKEN may be either that Page token or a user token (Facebook Login for Business). For a user token
 // we look up /me/accounts and swap in the token of the first Page that has a linked Instagram account.
 import { createHash } from "node:crypto";
-import { registerSecret } from "./alerts";
+import { maskToken, registerSecret, scrub } from "./alerts";
 import { guardedRead, guardedSend, MetaError, type MetaRequest } from "./guard";
 import { clearCachedPageToken, getCachedPageToken, setCachedPageToken } from "./store";
 
 const GRAPH = "https://graph.facebook.com/v27.0";
 const timing = !!process.env.DEBUG_TIMING;
 
+/**
+ * Fetch failed in transit. Same message as fetch's error, token masked, and the first error code found in its `cause`
+ * chain (ECONNRESET...) for the retry. The original error is dropped: its cause can carry the URL, token included.
+ */
+export class MetaNetworkError extends Error {
+  readonly code?: string;
+  constructor(e: unknown) {
+    const parts: string[] = [];
+    let code: string | undefined;
+    for (let c = e, depth = 0; c && typeof c === "object" && depth < 5; c = (c as { cause?: unknown }).cause, depth++) {
+      if (c instanceof Error) parts.push(c.message);
+      code ??= typeof (c as { code?: unknown }).code === "string" ? (c as { code: string }).code : undefined;
+    }
+    super(maskToken(parts.join(": ") || String(e)));
+    this.name = "MetaNetworkError";
+    this.code = code;
+  }
+}
+
+// The token travels in the query string: Meta refuses `Authorization: Bearer` for Facebook Login for Business Page
+// tokens. So the URL is never logged, and every error built here has the token masked (lib/alerts.ts, maskToken):
+// these errors reach the console, Sentry and the dashboard (Reconnect).
 async function rawCall<T>(path: string, token: string, init?: RequestInit): Promise<T> {
   const sep = path.includes("?") ? "&" : "?";
   const t = performance.now();
-  const res = await fetch(`${GRAPH}${path}${sep}access_token=${encodeURIComponent(token)}`, init);
-  if (timing) console.log(`[meta] ${init?.method ?? "GET"} ${path.split("?")[0]} ${res.status} ${Math.round(performance.now() - t)}ms`);
+  let res: Response;
+  try {
+    res = await fetch(`${GRAPH}${path}${sep}access_token=${encodeURIComponent(token)}`, init);
+  } catch (e) {
+    throw new MetaNetworkError(e);
+  }
+  // DEBUG_TIMING: method, path without its query, status and time only.
+  if (timing) console.log(`[meta] ${init?.method ?? "GET"} ${maskToken(path.split("?")[0])} ${res.status} ${Math.round(performance.now() - t)}ms`);
   const body = await res.json().catch(() => ({}));
-  if (!res.ok || body.error)
-    throw new MetaError(res.status, `Instagram API ${res.status}: ${JSON.stringify(body.error ?? body)}`, body.error ?? body, describe(path, init, res));
+  if (!res.ok || body.error) {
+    const error = scrub(body.error ?? body); // Meta may echo the request URL back
+    throw new MetaError(res.status, `Instagram API ${res.status}: ${JSON.stringify(error)}`, error, describe(path, init, res));
+  }
   return body as T;
 }
 
 /** The ids a failed call was about, for Sentry: the comment and recipient of a message, the comment of a reply. */
 function describe(path: string, init: RequestInit | undefined, res: Response): MetaRequest {
-  const endpoint = path.split("?")[0];
+  const endpoint = maskToken(path.split("?")[0]);
   let recipient: { id?: string; comment_id?: string } | undefined;
   try {
     recipient = typeof init?.body === "string" ? JSON.parse(init.body).recipient : undefined;
